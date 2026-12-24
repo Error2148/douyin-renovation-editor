@@ -18,6 +18,7 @@ assets/stickers/peek.webp
 assets/stickers/shine.webp
 assets/works.json
 bundle-files.txt
+install.cmd
 references/account.md
 references/editing.md
 references/library.md
@@ -896,6 +897,9 @@ runtime/winsound.pyd
 scripts/alignment.py
 scripts/bundle.py
 scripts/catalog.py
+scripts/doctor.py
+scripts/download.ps1
+scripts/install.py
 scripts/intake.py
 scripts/listen.py
 scripts/media.py

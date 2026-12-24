@@ -4,6 +4,7 @@
 !/README.md
 !/SKILL.md
 !/studio.cmd
+!/install.cmd
 !/打包旧作.cmd
 !/bundle-files.txt
 !/requirements.txt
@@ -11,6 +12,7 @@
 !/scripts/
 /scripts/*
 !/scripts/*.py
+!/scripts/download.ps1
 !/references/
 /references/*
 !/references/*.md

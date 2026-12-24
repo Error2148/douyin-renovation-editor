@@ -23,6 +23,11 @@ def video_id(path: Path) -> str | None:
     return work_id(path.name) or work_id(path.parent.name)
 
 
+def prepare_workspace(workspace: Path):
+    for name in ('本次素材', '账号旧作', '授权素材', '项目'):
+        (workspace / name).mkdir(parents=True, exist_ok=True)
+
+
 def media_files(folder: Path, suffixes=STILLS | VIDEO):
     """List source paths only. No codecs, models or media reads during selection."""
     for path in folder.rglob('*'):

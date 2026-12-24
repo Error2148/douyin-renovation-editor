@@ -14,7 +14,7 @@ from scan import describe
 _TOP = 'douyin-renovation-editor'
 
 
-def _release_files():
+def release_files():
     manifest = ROOT / 'bundle-files.txt'
     if manifest.resolve() != manifest or not manifest.is_file():
         raise ValueError('缺少本机打包清单 bundle-files.txt，请解压 Windows 完整包后再打包')
@@ -29,8 +29,10 @@ def _release_files():
         if path.resolve() != path or not path.is_file():
             raise ValueError(f'完整包文件缺失或指向其他位置：{name}')
         files[key] = path
-    if 'bundle-files.txt' not in files or 'runtime/python.exe' not in files:
-        raise ValueError('清单缺少打包清单自身或运行环境，请重新解压 Windows 完整包')
+    required = {'bundle-files.txt', 'runtime/python.exe', 'SKILL.md', 'studio.cmd', 'install.cmd',
+                'scripts/doctor.py', 'scripts/install.py', 'scripts/studio.py'}
+    if not {name.casefold() for name in required} <= files.keys():
+        raise ValueError('清单缺少启动文件或运行环境，请重新解压 Windows 完整包')
     return files.values()
 
 
@@ -66,7 +68,7 @@ def pack(folder: Path) -> Path:
     out = ROOT / '小情工作区' / '转发包'
     if folder != out.parent / '账号旧作' or folder.resolve() != folder or out.resolve() != out:
         raise ValueError('只允许使用本机小情工作区下的账号旧作和转发包目录，不接受目录链接')
-    files = _release_files()
+    files = release_files()
     videos = _videos(folder)
     out.mkdir(parents=True, exist_ok=True)
     target = out / f'小情剪辑包-含{len(videos)}条旧作.zip'

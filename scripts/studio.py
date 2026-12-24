@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from media import ROOT, media_files, shots
+from media import ROOT, media_files, prepare_workspace, shots
 from prepare import caption_guide, prepare
 
 
@@ -128,22 +128,19 @@ def _run(action, path):
 
 def _start():
     workspace = ROOT / '小情工作区'
+    prepare_workspace(workspace)
     print('星钻修缮小情｜本机照片和视频（按文件格式统计）')
     for name in ('本次素材', '账号旧作', '授权素材'):
         folder = workspace / name
-        folder.mkdir(parents=True, exist_ok=True)
         count = sum(1 for _ in media_files(folder))
         print(f'{name}（{count} 份）：{folder}')
     projects = workspace / '项目'
-    projects.mkdir(exist_ok=True)
     print(f'项目（选片、剪辑单和成片，不作素材）：{projects}')
     print('可直接告诉 Agent 原片路径，不用搬文件。只有旧作或目录为空也能开始。')
     print('账号旧作放本人作品，获授权的镜头才可复用；纯参考片请另给路径，只学讲法，不剪入成片。')
     print('查旧作不需要登录：studio.cmd find "厨房 量房"。要把工具和账号旧作一起转交，双击「打包旧作.cmd」。')
-    print('\n复制下一行给能读图、运行本机命令的 Agent：')
-    print(f'请先读「{ROOT / "SKILL.md"}」，为「星钻修缮小情」从工作区或我给的路径找素材，'
-          '参考账号旧作，自选题目，在本机剪一条 20–30 秒同城推广片并另做竖版封面。'
-          '先用 studio.cmd find 在本地选参考，不逐条打开抖音。不要上传素材或发布。')
+    print('\n第一次用：把完整 ZIP 交给本机 Agent，说“帮我安装这个 ZIP”。')
+    print('已安装：直接发来实拍，说“按小情以前的风格，帮我剪一条”。')
 
 
 def main():
