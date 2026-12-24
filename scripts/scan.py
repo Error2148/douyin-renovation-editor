@@ -1,30 +1,16 @@
 """Small contact sheets for a host AI. Never submits media to a service."""
 
 import json
-from pathlib import Path
 
 import av
 from PIL import Image, ImageDraw, ImageFont
 
-from media import font_path
-from picture import STILLS, sample
+from media import STILLS, font_path, media_files
+from picture import sample
 from prepare import clock
 
-_SUPPORTED = STILLS | {'.mp4', '.mov', '.mkv', '.m4v', '.avi', '.webm', '.mts', '.m2ts', '.ts', '.3gp', '.mxf'}
 
-
-def media_files(folder: Path):
-    """Yield scan candidates without opening or decoding media."""
-    for path in folder.rglob('*'):
-        if path.suffix.lower() not in _SUPPORTED:
-            continue
-        if any(n.startswith(('.', '选片', '成片', '剪映交接', '试音')) for n in path.relative_to(folder).parts[:-1]):
-            continue
-        if path.is_file():
-            yield path
-
-
-def _describe(path):
+def describe(path):
     if path.suffix.lower() in STILLS:
         with Image.open(path) as im:
             return {'type': 'photo', 'size': im.size, 'audio': False, 'duration_ms': None}
@@ -97,7 +83,7 @@ def scan(source: Path, stage: Path, at=None, step=None):
     for index, path in enumerate(paths, 1):
         name = str(path.relative_to(root))
         try:
-            info = _describe(path)
+            info = describe(path)
             times = _times(info['duration_ms'], at, step)
             info.update(id=index, file=name, page=sheet.page, times_ms=times)
             for ms in times:

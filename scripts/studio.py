@@ -8,16 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-import av
-import numpy as np
-
-from listen import transcribe
-from media import ROOT, shots
-from output import encode, inspect, pcm
+from media import ROOT, media_files, shots
 from prepare import caption_guide, prepare
-from scan import media_files, scan
-from sound import mixdown
-from voice import narrate
 
 
 @contextmanager
@@ -79,6 +71,9 @@ def _save_timeline(folder, plan):
 
 
 def _audition(base, voices, plan, timing):
+    import numpy as np
+    from output import pcm
+
     if not voices:
         print('无独立配音；原声或完整总混随成片检查。')
         return
@@ -97,6 +92,10 @@ def _audition(base, voices, plan, timing):
 
 
 def _run(action, path):
+    from output import encode, inspect, pcm
+    from sound import mixdown
+    from voice import narrate
+
     start = perf_counter()
     plan = _load(path)
     base = path.parent
@@ -140,10 +139,11 @@ def _start():
     print(f'项目（选片、剪辑单和成片，不作素材）：{projects}')
     print('可直接告诉 Agent 原片路径，不用搬文件。只有旧作或目录为空也能开始。')
     print('账号旧作放本人作品，获授权的镜头才可复用；纯参考片请另给路径，只学讲法，不剪入成片。')
+    print('查旧作不需要登录：studio.cmd find "厨房 量房"。要把工具和账号旧作一起转交，双击「打包旧作.cmd」。')
     print('\n复制下一行给能读图、运行本机命令的 Agent：')
     print(f'请先读「{ROOT / "SKILL.md"}」，为「星钻修缮小情」从工作区或我给的路径找素材，'
           '参考账号旧作，自选题目，在本机剪一条 20–30 秒同城推广片并另做竖版封面。'
-          '素材不够就帮我找本账号旧作，需要登录时请我在抖音官方页面操作。不要上传素材或发布。')
+          '先用 studio.cmd find 在本地选参考，不逐条打开抖音。不要上传素材或发布。')
 
 
 def main():
@@ -155,7 +155,7 @@ def main():
             args = ['scan', str(ROOT / '素材'), str(ROOT)]
         else:
             args = ['start']
-    if len(args) == 1 and args[0] != 'start' and Path(args[0]).exists():
+    if len(args) == 1 and args[0] not in ('start', 'find', 'pack', 'import') and Path(args[0]).exists():
         path = Path(args[0])
         if path.is_dir() and (path / 'plan.json').is_file():
             path = path / 'plan.json'
@@ -163,6 +163,9 @@ def main():
     parser = argparse.ArgumentParser(description='装修广告后台剪辑｜时长和源入点均为毫秒')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('start', help='准备小情工作区，显示素材数量和给本地 Agent 的指令')
+    sub.add_parser('find', help='按主题或作品号离线选片，不解码视频').add_argument('terms', nargs='*')
+    sub.add_parser('import', help='批量导入旧作并去重').add_argument('sources', type=Path, nargs='+')
+    sub.add_parser('pack', help='将工具和账号旧作打成一份自用 ZIP，可先导入').add_argument('sources', type=Path, nargs='*')
     sub.add_parser('listen', help='离线转写一段普通话，返回原声文本和粗略字时码').add_argument('source', type=Path)
     grab = sub.add_parser('scan', help='为原片目录或单文件生成选片图')
     grab.add_argument('source', type=Path)
@@ -174,15 +177,36 @@ def main():
                               ('handoff', '输出带总混、无字幕和贴纸的底片及独立 SRT，供二次剪辑')):
         sub.add_parser(action, help=help_text).add_argument('plan', type=Path)
     opts = parser.parse_args(args)
-    start = perf_counter()
+    folder = ROOT / '小情工作区' / '账号旧作'
     try:
         if opts.action == 'start':
             _start()
             return
+        if opts.action == 'find':
+            from catalog import find
+            find(folder, ' '.join(opts.terms))
+            return
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+
+    # The common offline selection path needs only the standard library.
+    import av
+    start = perf_counter()
+    try:
+        if opts.action in ('import', 'pack'):
+            if opts.sources:
+                from intake import import_videos
+                import_videos(opts.sources, folder)
+            if opts.action == 'pack':
+                from bundle import pack
+                pack(folder)
+            return
         if opts.action == 'listen':
+            from listen import transcribe
             print(json.dumps(transcribe(opts.source.resolve(strict=True)), ensure_ascii=False))
             return
         if opts.action == 'scan':
+            from scan import scan
             source = opts.source.resolve(strict=True)
             target = opts.destination.resolve() if opts.destination else source.parent
             with _output(target, '选片') as stage:

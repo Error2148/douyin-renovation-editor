@@ -4,6 +4,8 @@
 !/README.md
 !/SKILL.md
 !/studio.cmd
+!/打包旧作.cmd
+!/bundle-files.txt
 !/requirements.txt
 
 !/scripts/
@@ -16,6 +18,7 @@
 !/assets/
 /assets/*
 !/assets/example.json
+!/assets/works.json
 !/assets/audio/
 /assets/audio/*
 !/assets/audio/beat.wav

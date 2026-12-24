@@ -2,16 +2,26 @@
 
 先决定观众在哪个动作上该起疑、笑一下或看懂结果，再选素材。先看用户给的出镜和有权用于本次推广的本地资源（含剪映正式导出的音频、总混或授权图形），其次用随包基础库。如果最近的项目用过同一个问号、刹车、转场或音乐，不要按模板再贴一次；换成当事人的手势、声音、停顿或对应的另一种反应。没必要让观众每两秒认识一个新特效。
 
+## 先定谁在说、说到哪儿
+
+按[小情风格库](style.md)选剪法。旧作经机器转写和画面核对，时点只供参考，不能据此判断声线或语气。新片仍须导出 20–30 秒。
+
+- **人物带路**：开头一问，接地区，再点名小情。旁白用“她”介绍小情；切到本人原话时保留“我”。末尾给邀请留约 3 秒，等末字说完再切。
+- **业主故事**：旁白转述业主的预算限制，紧接团队怎么做；末段转向观众，直接打招呼。换称呼不必换声，别替业主编第一人称证言。
+- **单问快答**：旧作约 16 秒，问答很密。保留一问一答，给关键动作和结果多留时间，不照搬语速或硬加速。
+- **旁白揭晓**：旧作约 19 秒说完，最后近 10 秒只看客厅。结果一目了然就让旁白停下，不补邀约或逐镜音效。
+- **字幕反差**：旧作未识别出可靠的连续解说，不等于原片静音。可用“仅字”，靠前后画面和短字幕讲清变化，不必把字全念出来。
+
 ## 选人声
 
 - **真人在讲话**：优先保留原话和嘴型。配音放到手部、现场和结果上。有效的真实一句吐槽，比用五个梗拼开头更好。原话带他人配乐、噪音或旧旁白时不要硬混。
-- **授权的整段人声**：同一个人一口气讲完，导出不带音乐、音效的本地文件，用 `narration.track`。单条补录用 `narration.files`。配音、音乐、效果已混在一起的完整音轨用 `mix`，须从零开始覆盖全片，不改停顿。不要一句一换声线，不克隆真人。
+- **授权的整段人声**：连续讲述保留自然停顿，导出不带音乐、音效的本地文件，用 `narration.track`。单条补录用 `narration.files`。配音、音乐、效果已混在一起的完整音轨用 `mix`，须从零开始覆盖全片，不改停顿。不要一句一换声线，不克隆真人。
 - **选男声时**：同城服务、施工讲解优先试听刘飞 2.0；案例和故事可试听东方浩然 2.0。两者来自[豆包语音音色库](https://docs.volcengine.com/docs/DoubaoVoice/Tonelist-1?lang=zh)，不是离线模型。公开样音只供选声，不能剪进广告或随包转交。只有已获本项目商用和外部剪辑许可的正式录音才能导入。技能不调用在线接口、不上传客户材料、不扣费。
-- **默认本地**：MeloTTS 单一中文女声。把“柜门怎么老是关不上？先别换门，你看这儿。”当成对一个人讲的话。不要写“第一步、第二步、三步让你焕然一新”。地名、数字、符号、尺寸先写成自然读法。不为换行、换屏加句号。先听不加音乐的整段，检查转折、连读、重音和收尾，别用音乐盖住违和感。
+- **需要本地配音时**：MeloTTS 只有一种中文女声。像对一个人说“柜门怎么老是关不上？先别换门，你看这儿。”地名、数字、符号、尺寸先写成自然读法。不为换行、换屏加句号。
 
-## 旁白复听：后半段没劲，先找从哪句话开始
+## 复听：转折听得懂，收尾留得住
 
-1. **先听干声，再听同一处成片。** 用同一播放音量，接着听开头、转折和最后两句。干声有劲、混完才听不清，就把盖住字的配乐或音效压下去。别把整条片一起调响。
+1. **先听整段干声，再用同一音量听成片。** 重点听问答衔接、预算转到做法、末句邀请。真人开口时旁白让开；混完才听不清，就压低盖字的配乐或音效。揭晓段要看清结果，不因旁白停了就补声。
 2. **分清是说法还是音量。** 一口气堆了服务、价格、工期和邀约，先删重复卖点。问完留半拍，答案重读有区别的词，比如“这家**只换橱柜**”。最后一句像跟面前的人说话，别拖成长尾。只在几个字上发虚，优先重读所在整句；有干声编辑条件时只提弱字，保留轻重和呼吸，不把每句末尾都抬高。
 3. **核对字音和条件。** 把人名、地名、否定词、数字和单位连同前后几个字听一遍。把“有些项目不用搬”听成“不用搬”，就丢了条件。转写同音不等于念错，先对照原话；调过音高尤其要听人名的声调。不能试听就明确说只核过转写和时序。
 4. **换语气不等于换人。** 包内只有一种女声，`narration.speed` 只能调语速。要换说话人，用另一份获准使用的录音。替换干声后重新对字幕；若只改语气，尽量保留已认可的文字、镜头和节奏。最后听导出的 MP4，不只听试音。
@@ -30,7 +40,7 @@
 
 三枚透明动贴为本技能原创。声音来源为 CC0：[Catchy Swing · Doge](https://opengameart.org/content/catchy-swing)、[Perspire · JapanYoshiTheGamer](https://freesound.org/people/JapanYoshiTheGamer/sounds/713517/)、[Advertime · Rafael Krux](https://freepd.cn/music/track/advertime)、[Interface Sounds · Kenney](https://opengameart.org/content/interface-sounds)、[Air Woosh Move · Almitory](https://opengameart.org/content/air-woosh-move)。[MeloTTS](https://github.com/myshell-ai/MeloTTS) 的 [sherpa-onnx 转换包](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-melo-tts-zh_en.tar.bz2) 许可见 `voice/LICENSE`。自带 Python 和依赖的许可随运行环境保留。
 
-原声转写、旁白字幕校时和成片回听使用阿里巴巴集团 FunAudioLLM 的 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)（[sherpa-onnx 官方量化转换包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2)）。请随模型保留来源、作者、模型名及 `asr/MODEL_LICENSE`。只在本地识别，不发送素材或训练个人声纹。
+原声转写、旁白字幕校时和成片转写核对使用阿里巴巴集团 FunAudioLLM 的 [SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)（[sherpa-onnx 官方量化转换包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2)）。请随模型保留来源、作者、模型名及 `asr/MODEL_LICENSE`。只在本地识别，不发送素材或训练个人声纹。
 
 ## 可选：剪映素材检索，插件优先
 

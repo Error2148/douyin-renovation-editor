@@ -8,10 +8,7 @@ from unicodedata import category
 import av
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from media import FPS, HEIGHT, WIDTH, font_path, resolve, shots
-
-
-STILLS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif'}
+from media import FPS, HEIGHT, STILLS, WIDTH, font_path, resolve, shots
 _TIME_BASE = Fraction(1, FPS)
 _CENTERS = {'上': 0.23, '中': 0.47, '下': 0.71}
 _DIM = [round(i * 0.62) for i in range(256)] * 3

@@ -9,6 +9,29 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 WIDTH, HEIGHT, FPS, RATE = 720, 1280, 30, 48000
+STILLS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.avif'}
+VIDEO = {'.mp4', '.mov', '.mkv', '.m4v', '.avi', '.webm', '.mts', '.m2ts', '.ts', '.3gp', '.mxf'}
+
+
+def work_id(name: str) -> str | None:
+    match = re.search(r'(?<![0-9])[0-9]{19}(?![0-9])', name)
+    return match[0] if match else None
+
+
+def video_id(path: Path) -> str | None:
+    # Some exports put the work number on the enclosing directory instead.
+    return work_id(path.name) or work_id(path.parent.name)
+
+
+def media_files(folder: Path, suffixes=STILLS | VIDEO):
+    """List source paths only. No codecs, models or media reads during selection."""
+    for path in folder.rglob('*'):
+        if path.suffix.lower() not in suffixes:
+            continue
+        if any(n.startswith(('.', '选片', '成片', '剪映交接', '试音')) for n in path.relative_to(folder).parts[:-1]):
+            continue
+        if path.is_file():
+            yield path
 
 
 @dataclass(frozen=True)

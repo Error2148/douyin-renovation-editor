@@ -1,10 +1,12 @@
 # 星钻修缮小情 · 本地剪辑包
 
-给本地 Agent 几段实拍，说一句「帮我剪一条」就行。不用先想选题、列镜头、写文案。默认按「星钻修缮小情」的账号风格，交付一条 **20–30 秒竖版 MP4 和一张大字封面 JPG**。先看成片，由你决定要不要发。
+给本地 Agent 几段实拍，说一句「帮我剪一条」就行。不用先想选题、列镜头、写文案。默认交付一条 **20–30 秒竖版 MP4 和一张大字封面 JPG**。先看成片，由你决定要不要发。
+
+[小情风格库](references/style.md)已经随包带好。比如只有量房和开柜门的镜头，就跟着小情看她检查什么；有同一户的旧貌和完工画面，就留几秒让人看清变化。平时不用登录抖音。要取回旧作或跟进最近的风格，再从[已核对的本人主页](references/account.md)查找。
 
 ## 第一次用
 
-1. 下载 [Windows x64 完整包](https://github.com/Error2148/douyin-renovation-editor/releases/latest/download/douyin-renovation-editor-win64.zip)，或者直接收管理员发来的同名 ZIP。私有仓库需要有权限才能下载。不要选 GitHub 的 **Code → Download ZIP** 或 **Source code**，那里面没有运行环境和模型。
+1. **收到 `小情剪辑包-含…条旧作.zip` 就只用这一份**，不用再下载工具、样片或登录抖音。没有转发包时，下载 [Windows x64 完整包](https://github.com/Error2148/douyin-renovation-editor/releases/latest/download/douyin-renovation-editor-win64.zip)（需仓库权限，自带目录和剪法，不含旧作视频）。不要选 GitHub 的 **Code → Download ZIP** 或 **Source code**，那里面没有运行环境和模型。
 2. 全部解压到自己的可写目录，例如 `D:\小情剪辑`。打开里面的 `douyin-renovation-editor`，双击 `studio.cmd`。不需要安装 Git、Python 或剪映。
 3. 把窗口给出的那句话发给**能读本机文件、看图和运行命令的 Agent**，让它读本包的 `SKILL.md`。可以把视频直接交给它，也可以放进下表的目录。只在网页聊天、读不到电脑文件的助手不能直接操作这个包。
 
@@ -31,8 +33,14 @@
 
 本地引擎不上传原片，不替你发布。Agent 能访问哪些文件、是否联网，取决于你给它的权限。更新版本时先解压到新目录，保留原来的 `小情工作区`，不要直接删掉旧包。
 
+## 把工具和旧作一起发给小情
+
+- 旧作已在 `小情工作区\账号旧作`，双击 **`打包旧作.cmd`**。还有整批本人旧作要加，就把装它们的文件夹拖到这个图标上。它会先复制新视频、去重，再出包；不会压低画质。只想导入不打包，可让 Agent 运行 `studio.cmd import "旧作文件夹"`。
+- 取 `小情工作区\转发包` 下这次生成的 **一个 ZIP**。里面含运行环境、模型、风格库和账号旧作，不带本次素材、项目或授权素材。先检查旧作画面和文件名，**只私下转交**。不要把整个工作区、下载目录或 Git 仓库拖进去。
+- 文件名里有抖音作品编号就保留。输入 `studio.cmd find "厨房 量房"`，即可从本地旧作和采样时的 [136 条主题目录](assets/works.json) 找对应片段。只读目录和文件名，没有联网或整库转写。新导入的无编号视频，可在文件名中写实际动作，方便查找。
+
 ## 给维护人
 
 入口是 [SKILL.md](SKILL.md)。[账号取材](references/account.md)负责选题、旧作和授权边界；[操作说明](references/editing.md)说明命令、计划格式和封面；[示例](references/recipes.md)和[声音库](references/library.md)供剪辑时参考。剪辑引擎只处理本地文件，不会登录平台、抓取账号或替 Agent 作创意决定。
 
-Git 存指南、脚本、示例及随包通用素材。Windows 运行环境、识别和配音模型由 Release 提供；如需开发，在完整包中使用同版源码和 `requirements.txt` 所列版本。保留随包依赖许可、[识别模型许可](asr/MODEL_LICENSE)、[配音模型许可](voice/LICENSE)及声音库中的来源说明。工作区、账号登录信息和客户素材不进入仓库或发布包。
+Git 存指南、脚本、作品编号与主题、示例及随包通用素材。Windows 运行环境、识别和配音模型由 Release 提供；如需开发，在完整包中使用同版源码和 `requirements.txt` 所列版本。保留随包依赖许可、[识别模型许可](asr/MODEL_LICENSE)、[配音模型许可](voice/LICENSE)及声音库中的来源说明。工作区、登录信息和客户素材不进入仓库或 GitHub 发布包。更新静态文件时同步更新 `bundle-files.txt`，只列正式版文件；转发包以这份清单为准，另加 `账号旧作` 中的视频。
