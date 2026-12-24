@@ -1,0 +1,87 @@
+"""SenseVoiceSmall runs on local PCM only. Recognition is an editorial hint."""
+
+from contextlib import chdir
+from functools import cache
+from pathlib import Path
+
+import av
+import numpy as np
+
+from media import ROOT
+
+_RATE = 16000
+_MODEL = ROOT / 'asr'
+
+
+@cache
+def _engine():
+    for name in ('model.int8.onnx', 'tokens.txt'):
+        path = _MODEL / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f'缺少 asr/{name}，请重新解压完整技能包')
+    try:
+        import sherpa_onnx as sherpa
+    except (ImportError, OSError) as exc:
+        raise ValueError('无法加载本地语音识别引擎，请使用完整的 Windows x64 运行环境') from exc
+    with chdir(_MODEL):
+        return sherpa.OfflineRecognizer.from_sense_voice(
+            model='model.int8.onnx', tokens='tokens.txt', language='zh', use_itn=True,
+            provider='cpu', num_threads=2,
+        )
+
+
+class Transcriber:
+    """Feed one track in order; token times start at the first audio sample."""
+
+    def __init__(self):
+        self._converter = av.AudioResampler(format='flt', layout='mono', rate=_RATE)
+        # A 30s promo and AAC padding fit one utterance. Bound memory for long rushes.
+        self._pcm = np.empty(31 * _RATE, dtype=np.float32)
+        self._size = self._offset = 0
+        self._text = []
+        self._tokens = []
+
+    def _emit(self, size):
+        engine = _engine()
+        stream = engine.create_stream()
+        stream.accept_waveform(_RATE, self._pcm[:size])
+        engine.decode_stream(stream)
+        result = stream.result
+        self._text.append(result.text.strip())
+        for t, token in zip(result.timestamps, result.tokens):
+            if not token.startswith('<|'):
+                self._tokens.append([round(1000 * (self._offset / _RATE + max(0, t))), token])
+        self._offset += size
+        self._size -= size
+        if self._size:
+            self._pcm[:self._size] = self._pcm[size:size + self._size]
+
+    def push(self, frame):
+        for block in self._converter.resample(frame):
+            src = np.frombuffer(block.planes[0], dtype=np.float32, count=block.samples)
+            while src.size:
+                n = min(src.size, self._pcm.size - self._size)
+                self._pcm[self._size:self._size + n] = src[:n]
+                self._size += n
+                src = src[n:]
+                if self._size == self._pcm.size:
+                    # Cut near a pause in seconds 26–30, not at arbitrary packet edges.
+                    windows = self._pcm[26 * _RATE:30 * _RATE].reshape(-1, _RATE // 10)
+                    quiet = int(np.einsum('ij,ij->i', windows, windows).argmin())
+                    self._emit(26 * _RATE + quiet * (_RATE // 10) + _RATE // 20)
+
+    def finish(self):
+        self.push(None)
+        if self._size:
+            self._emit(self._size)
+        return {'text': ''.join(self._text), 'tokens': self._tokens}
+
+
+def transcribe(path: Path) -> dict:
+    with av.open(str(path), options={'protocol_whitelist': 'file'}) as source:
+        if not source.streams.audio:
+            raise ValueError(f'文件没有音轨，无法识别人声：{path}')
+        listener = Transcriber()
+        for frame in source.decode(audio=0):
+            listener.push(frame)
+    return listener.finish()

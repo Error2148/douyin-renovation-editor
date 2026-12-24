@@ -1,0 +1,4 @@
+av==19.0.2
+numpy==2.5.3
+Pillow==13.0.0
+sherpa-onnx==2.0.4
