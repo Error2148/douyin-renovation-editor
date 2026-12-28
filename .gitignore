@@ -5,6 +5,9 @@
 !/SKILL.md
 !/studio.cmd
 !/install.cmd
+!/启用千问.cmd
+!/启用曼波.cmd
+!/启用纯曼波.cmd
 !/打包旧作.cmd
 !/bundle-files.txt
 !/requirements.txt
@@ -13,6 +16,8 @@
 /scripts/*
 !/scripts/*.py
 !/scripts/download.ps1
+!/scripts/mambo-requirements.txt
+!/scripts/mambo-pure-requirements.txt
 !/references/
 /references/*
 !/references/*.md
@@ -33,8 +38,10 @@
 !/assets/audio/whoosh.wav
 !/assets/stickers/
 /assets/stickers/*
+!/assets/stickers/anyixiaoqing.png
 !/assets/stickers/arrow.webp
 !/assets/stickers/peek.webp
+!/assets/stickers/save.webp
 !/assets/stickers/shine.webp
 
 !/asr/

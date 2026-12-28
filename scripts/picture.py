@@ -3,15 +3,19 @@
 from contextlib import ExitStack, closing
 from fractions import Fraction
 from functools import lru_cache
+from math import ceil
+import re
 from unicodedata import category
 
 import av
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from media import FPS, HEIGHT, STILLS, WIDTH, font_path, resolve, shots
+from story import reveal_ms
 _TIME_BASE = Fraction(1, FPS)
 _CENTERS = {'上': 0.23, '中': 0.47, '下': 0.71}
 _DIM = [round(i * 0.62) for i in range(256)] * 3
+_GOLD, _IVORY, _RED = '#FFDA31', '#FFFCF3', '#EB3524'
 
 
 def _index(ms):
@@ -50,7 +54,7 @@ def _orient(frame, stream):
     return _canvas(image)
 
 
-def _video(path, offset, count, speed, required_end):
+def _video(path, offset, count, speed, required_end, select=None):
     with av.open(str(path), options={'protocol_whitelist': 'file'}) as container:
         stream = next((s for s in container.streams.video
                        if not s.disposition & av.stream.Disposition.attached_pic), None)
@@ -79,7 +83,12 @@ def _video(path, offset, count, speed, required_end):
 
         # A frame covers [PTS, next PTS), regardless of the nominal frame rate.
         # Decode through the requested out-point even when a fast cut skips frames.
-        step = 1000 * speed / FPS
+        # Sample edited shots at the centre of each displayed interval. Rounding
+        # cut times changes the tick count: preserve both source endpoints, not
+        # a left-edge phase that repeats the first frame of every slight slowdown.
+        # A point lookup (thumbnail, cover) still means the exact requested PTS.
+        step = (required_end - offset) / count if required_end is not None else 1000 * speed / FPS
+        first = offset + step / 2 if required_end is not None else offset
         previous_span = 1000 / float(stream.average_rate or stream.guessed_rate or FPS)
         i = 0
         while True:
@@ -90,19 +99,20 @@ def _video(path, offset, count, speed, required_end):
                 end = (following.pts - origin) * tick
                 if end > begin:
                     previous_span = end - begin
-                # Account for rounding in millisecond time bases (e.g. Matroska).
-                boundary = end - min(0.5, tick / 2)
+                # Timestamp rounding only applies to exact point lookups.
+                boundary = end - (min(0.5, tick / 2) if required_end is None else 1e-6)
             else:
                 span = getattr(current, 'duration', 0)
                 end = (current.pts - origin + span) * tick if span else begin + previous_span
                 boundary = end - 1e-6
             image = None
-            while i < count and offset + i * step < boundary:
-                if image is None:
+            while i < count and first + i * step < boundary:
+                # Decode all PTS in order, but convert only the requested preview frames.
+                if image is None and (select is None or select(i)):
                     image = _orient(current, stream)
                 i += 1
                 # Only repeated frames need protection against in-place overlays.
-                yield image, i < count and offset + i * step < boundary
+                yield image, i < count and first + i * step < boundary
             if i == count and (required_end is None or required_end <= end + 1):
                 return
             if following is None:
@@ -111,9 +121,12 @@ def _video(path, offset, count, speed, required_end):
             current, begin = following, end
 
 
-def _source(path, offset, count=1, speed=1, required_end=None):
+def _source(path, offset, count=1, speed=1, required_end=None, select=None):
     try:
-        if path.suffix.lower() in STILLS:
+        if path is None:
+            # A dedicated @bridge cut also exists in the lettering-free handoff.
+            image = Image.new('RGB', (WIDTH, HEIGHT))
+        elif path.suffix.lower() in STILLS:
             if offset:
                 raise ValueError('照片的源入点应为 0 ms')
             with Image.open(path) as source:
@@ -125,12 +138,33 @@ def _source(path, offset, count=1, speed=1, required_end=None):
                 if size != photo.size:
                     photo = photo.resize(size, Image.Resampling.LANCZOS, reducing_gap=3)
                 image = _canvas(photo)
-            for i in range(count):
-                yield image, i + 1 < count
         else:
-            yield from _video(path, offset, count, speed, required_end)
+            yield from _video(path, offset, count, speed, required_end, select)
+            return
+        for i in range(count):
+            yield image, i + 1 < count
     except (av.FFmpegError, OSError, Image.DecompressionBombError, ValueError) as exc:
         raise ValueError(f'读取画面失败（{path}）：{exc}') from exc
+
+
+def last_sample(path):
+    """Return the last decoded image and its actual source position, including VFR clips."""
+    with av.open(str(path), options={'protocol_whitelist': 'file'}) as video:
+        stream = next(s for s in video.streams.video if not s.disposition & av.stream.Disposition.attached_pic)
+        origin = stream.start_time
+        if origin is not None and stream.duration:
+            video.seek(origin + stream.duration - 1, stream=stream, backward=True)
+        last = None
+        for frame in video.decode(stream):
+            if frame.pts is None:
+                raise ValueError('尾帧缺少时间戳')
+            if origin is None:
+                origin = frame.pts
+            last = frame
+        if last is None:
+            raise ValueError('未解码到视频尾帧')
+        ms = (last.pts - origin) * stream.time_base * 1000
+        return ceil(ms), _orient(last, stream)
 
 
 def sample(path, ms):
@@ -223,10 +257,14 @@ def _caption(text, word, title):
     return patch
 
 
-def _text_layer(text, word, pos, count, title):
+def _display(text, word):
     # The script keeps its reading punctuation, but a screen break already marks a pause.
     display = '\n'.join(line.rstrip('，。；、,; ') for line in text.splitlines())
-    patch = _caption(display if word in display else text, word, title)
+    return display if word in display else text
+
+
+def _text_layer(text, word, pos, count, title):
+    patch = _caption(_display(text, word), word, title)
     center = round(WIDTH * 0.48), round(HEIGHT * _CENTERS[pos])
     # With no word timecodes, place a four-frame pulse near the emphasized phrase.
     stress = min(count - 4, round(count * text.find(word) / len(text))) if word else -4
@@ -238,6 +276,110 @@ def _text_layer(text, word, pos, count, title):
             image = patch.resize((round(patch.width * scale), round(patch.height * scale)),
                                  Image.Resampling.BICUBIC)
         return image, (center[0] - image.width // 2, center[1] - image.height // 2)
+    return at
+
+
+def _stack_ink(text, word, kind, row):
+    text = _display(text, word).strip()
+    if len(text) > 100 or len(text.splitlines()) != 1 or not any(c.isalnum() for c in text):
+        raise ValueError('叠字每句只占一行，请拆成有文字或数字的短句')
+    if word and (not word.strip() or word not in text):
+        raise ValueError('提色词须完整出现在同一行内')
+
+    # Size from the ink bounds, including the outline. Never squeeze a long line.
+    size = 82 if kind == 'needs' and row == 0 else 68
+    limit = round(WIDTH * 0.83)
+    while size >= 48:
+        font = _font(2 * size)
+        stroke = round(size * 0.18)
+        left, top, right, bottom = font.getbbox(text, stroke_width=stroke)
+        w, h = (right - left + 5) // 2, (bottom - top + 5) // 2
+        if w <= limit:
+            break
+        size = min(size - 1, size * limit // w)
+    else:
+        raise ValueError('叠字超出单行安全区，请缩短或拆成相邻两句')
+
+    main, accent = _IVORY, _GOLD
+    if kind == 'bridge':
+        if row and not word:
+            main = _GOLD
+    elif any(c.isdigit() for c in word):
+        accent = _RED
+    elif not word and (row == 0 or (kind == 'needs' and row % 2 == 0)):
+        main = _GOLD
+
+    # Outline and faces at 2x, then downsample once, before any type-on animation.
+    ink = Image.new('RGBA', (2 * w, 2 * h))
+    draw = ImageDraw.Draw(ink)
+    x, y = 2 - left, 2 - top
+    draw.text((x, y), text, font=font, fill='#100D0A', stroke_width=stroke)
+    draw.text((x, y), text, font=font, fill=main, stroke_width=1)
+    if word:
+        hot = x + font.getlength(text[:text.index(word)])
+        draw.text((hot, y), word, font=font, fill=accent, stroke_width=3 if accent == _RED else 1,
+                  stroke_fill=_IVORY if accent == _RED else accent)
+    patch = ink.resize((w, h), Image.Resampling.LANCZOS)
+    edges = []
+    if kind == 'opening':
+        # Keep decimals and Latin words intact; pauses travel with the previous glyph.
+        for match in re.finditer(r'(?:[A-Za-z0-9]+(?:\.\d+)?|\w)\W*', text):
+            if match.end() < len(text):
+                edges.append(round((x + font.getlength(text[:match.end()])) / 2))
+    return patch, edges, size
+
+
+def _stack_layer(text, word, count, kind, row, rows):
+    patch, edges, size = _stack_ink(text, word, kind, row)
+    # Reserve the final positions from the first frame; older lines never reflow.
+    cx, cy = 0.48, 0.47
+    pitch = min(0.126, 0.48 / max(1, rows - 1))
+    if kind == 'bridge':
+        cx, cy, pitch = 0.50, 0.49, 0.092
+    elif kind == 'needs':
+        cx = 0.36 if not row else (0.55 if row % 2 else 0.42)
+    x = max(round(WIDTH * 0.06), min(round(WIDTH * 0.90) - patch.width,
+                                    round(WIDTH * cx) - patch.width // 2))
+    y = round(HEIGHT * (cy + (row - (rows - 1) / 2) * pitch)) - patch.height // 2
+    # The last line disappears on the next cut: leave it readable as a whole.
+    typing = min(5 * len(edges), count * 2 // 3, max(0, count - FPS // 2) if row == rows - 1 else count)
+
+    @lru_cache(maxsize=1)
+    def prefix(step):
+        if step == len(edges):
+            return patch
+        edge = edges[step]
+        bar = max(6, size // 7)
+        image = patch.crop((0, 0, edge + bar, patch.height))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((edge, 0, image.width, image.height), fill=(0, 0, 0, 0))
+        inset = max(1, (image.height - size) // 2)
+        draw.rectangle((edge, inset, image.width - 1, image.height - inset - 1),
+                       fill=_IVORY, outline='#100D0A')
+        return image
+
+    def at(i):
+        if i < typing:
+            return prefix(i * len(edges) // typing), (x, y)
+        rise = (10, 5, 2)[i] if not typing and i < 3 else 0
+        return prefix(len(edges)), (x, y + rise)
+    return at
+
+
+def _bridge_line(count):
+    # One sweep across the entire card. Keep both lines readable from their own cue.
+    width, height = WIDTH // 2, 16
+    strip = Image.new('RGBA', (width, height))
+    draw = ImageDraw.Draw(strip)
+    box = (0, 0, width - 1, height - 1)
+    xy = ((WIDTH - width) // 2, round(HEIGHT * 0.36))
+
+    def at(i):
+        draw.rounded_rectangle(box, radius=8, fill='#352617', outline=_GOLD, width=2)
+        end = 11 + round((width - 16) * (i + 1) / count)
+        draw.rounded_rectangle((4, 4, end, 11), radius=4, fill=_GOLD)
+        draw.ellipse((end - 7, 4, end, 11), fill=_IVORY)
+        return strip, xy
     return at
 
 
@@ -286,6 +428,25 @@ def _window(start, end, total, label):
     return first, stop
 
 
+def _stack_schedule(plan):
+    story, cues = plan.get('story', {}), plan['cues']
+    groups = []
+    if 'opening_end' in story:
+        groups.append(('opening', 1, story['opening_end']))
+    if 'needs' in story:
+        groups.append(('needs', *story['needs']))
+    if 'bridge' in story:
+        groups.append(('bridge', story['bridge'], len(cues)))
+
+    stacked = {}
+    for kind, first, last in groups:
+        # Cue ordinals are one-based. Hold across speech gaps, not into the next scene.
+        stop = _index(cues[last][0] if last < len(cues) else reveal_ms(plan))
+        for n in range(first, last + 1):
+            stacked[n] = kind, n - first, last - first + 1, stop
+    return stacked
+
+
 def _layers(plan, base, total, stack):
     stickers, titles = plan.get('stickers', []), plan.get('titles', [])
     if not isinstance(stickers, list) or not isinstance(titles, list):
@@ -304,6 +465,8 @@ def _layers(plan, base, total, stack):
         path = resolve(base, spec['path'])
         layers.append((first, stop, _sticker(stack, path, spec['x'], spec['y'], spec['width'])))
 
+    # A clean handoff keeps the story for source checks but has no caption rows.
+    stacked = _stack_schedule(plan) if plan['cues'] else {}
     occupied = {p: [] for p in _CENTERS}
     layout = plan.get('layout')
     for title, entries in ((False, plan['cues']), (True, titles)):
@@ -319,29 +482,62 @@ def _layers(plan, base, total, stack):
             first, stop = _window(start, end, total, label)
             if not isinstance(pos, str) or pos not in _CENTERS or not isinstance(text, str) or not text.strip() or not isinstance(word, str):
                 raise ValueError(f'{label}：需要上、中或下区，非空文字和字符串提色词')
-            for a, b, other in occupied[pos]:
-                if a < stop and first < b:
-                    raise ValueError(f'{label} 与{other}同时占用{pos}区，请错开')
-            occupied[pos].append((first, stop, label))
+            group = None if title else stacked.get(n)
+            if group is None:
+                for a, b, other in occupied[pos]:
+                    if a < stop and first < b:
+                        raise ValueError(f'{label} 与{other}同时占用{pos}区，请错开')
+                occupied[pos].append((first, stop, label))
             try:
-                layer = _text_layer(text, word, pos, stop - first, title)
+                if group is None:
+                    layer = _text_layer(text, word, pos, stop - first, title)
+                else:
+                    kind, row, rows, hold = group
+                    layer = _stack_layer(text, word, stop - first, kind, row, rows)
+                    stop = hold
+                    if kind == 'bridge' and row == 0:
+                        layers.append((first, stop, _bridge_line(stop - first)))
             except ValueError as exc:
                 raise ValueError(f'{label}：{exc}') from exc
             layers.append((first, stop, layer))
     return layers
 
 
-def frames(plan, base):
-    """Yield one 720x1280 yuv420p frame per rounded timeline tick."""
+def composites(plan, base, *, sample_points=None, motion=None, before_layers=None, on_reuse=None):
+    """Use the same source clock and animated overlays for proof sheets and export."""
     cuts = shots(plan, base)
-    converter = av.video.reformatter.VideoReformatter()
+    reuse = motion.reuse if motion is not None else on_reuse
     with ExitStack() as stack:
         layers = _layers(plan, base, cuts[-1].end, stack)
+        points = sample_points(layers) if sample_points is not None else None
         for n, cut in enumerate(cuts, 1):
             first, stop = _window(cut.start, cut.end, cuts[-1].end, f'镜头 {n}')
             required_end = cut.offset + (cut.end - cut.start) * cut.speed
-            with closing(_source(cut.path, cut.offset, stop - first, cut.speed, required_end)) as images:
+            select = None if points is None else lambda j: first + j in points
+            video = cut.path is not None and cut.path.suffix.lower() not in STILLS
+            # Allow the one-tick difference from rounding the two cut boundaries.
+            # A slow high-rate take can still supply a fresh picture on every tick.
+            stretched = ('story' in plan and cut.speed < 1 and
+                         stop - first > _index(required_end - cut.offset) + 1)
+            repeated = False
+            with closing(_source(cut.path, cut.offset, stop - first, cut.speed, required_end, select)) as images:
                 for i, (canvas, shared) in enumerate(images, first):
+                    # Even unpainted preview ticks have a real PTS. Do not subsample cadence.
+                    if shared and video:
+                        if stretched and repeated:
+                            span = round(required_end - cut.offset)
+                            raise ValueError(f'故事第 {n} 镜把 {span} ms 实拍拉到 {cut.end - cut.start} ms，'
+                                             f'第 {i + 1} 帧已再次复用源帧。按原速缩回本镜、换更长的实拍或缩稿，'
+                                             '不要放慢走拍凑时长')
+                        repeated = True
+                        if reuse is not None:
+                            reuse(n, i + 1)
+                    if points is not None and i not in points:
+                        continue
+                    if before_layers is not None:
+                        before_layers(n, i, canvas)
+                    if motion is not None:
+                        motion.push(canvas, i)
                     for start, end, layer in layers:
                         if start <= i < end:
                             if shared:
@@ -349,7 +545,15 @@ def frames(plan, base):
                                 shared = False
                             image, xy = layer(i - start)
                             canvas.paste(image, xy, image)
-                    output = converter.reformat(av.VideoFrame.from_image(canvas), format='yuv420p')
-                    output.pts = i
-                    output.time_base = _TIME_BASE
-                    yield output
+                    yield i, canvas
+
+
+def frames(plan, base, *, motion=None):
+    """Yield one 720x1280 yuv420p frame per rounded timeline tick."""
+    converter = av.video.reformatter.VideoReformatter()
+    with closing(composites(plan, base, motion=motion)) as images:
+        for i, canvas in images:
+            output = converter.reformat(av.VideoFrame.from_image(canvas), format='yuv420p')
+            output.pts = i
+            output.time_base = _TIME_BASE
+            yield output

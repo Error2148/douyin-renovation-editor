@@ -44,7 +44,7 @@ class Shot:
     start: int
     end: int
     offset: int
-    path: Path
+    path: Path | None
     speed: float
     note: str
 
@@ -79,7 +79,8 @@ def shots(plan, base):
             raise ValueError(f'镜头 {i}：倍速必须是正数')
         if round(start * FPS / 1000) == round(end * FPS / 1000):
             raise ValueError(f'镜头 {i}：不足一个输出帧，请重新安排切点')
-        cuts.append(Shot(start, end, offset, resolve(base, name), speed, note))
+        path = None if name == '@bridge' else resolve(base, name)
+        cuts.append(Shot(start, end, offset, path, speed, note))
         start = end
     return cuts
 

@@ -6,7 +6,7 @@ import av
 from PIL import Image, ImageDraw, ImageFont
 
 from media import STILLS, font_path, media_files
-from picture import sample
+from picture import last_sample, sample
 from prepare import clock
 
 
@@ -25,7 +25,7 @@ def describe(path):
                 'duration_ms': round(1000 * seconds), 'fps': round(float(v.average_rate or 0), 3)}
 
 
-def _times(duration, at, step):
+def _times(duration, at, step, last):
     if duration is None:
         return [0]
     if at:
@@ -35,8 +35,6 @@ def _times(duration, at, step):
     if step:
         return list(range(0, duration, step))
     count = max(3, min(12, (duration + 699) // 700))
-    # Sample both ends without assuming that there is a frame at the duration.
-    last = max(0, duration - min(150, max(1, duration // 10)))
     return sorted({round(last * i / (count - 1)) for i in range(count)})
 
 
@@ -47,11 +45,17 @@ class Sheet:
         self.slot = 0
         self.face = ImageFont.truetype(font_path(), 15)
 
+    @staticmethod
+    def tile(image):
+        if image.size == (162, 288):
+            return image
+        return image.resize((162, 288), Image.Resampling.BILINEAR)
+
     def add(self, image, label):
         if not self.slot:
             self.canvas = Image.new('RGB', (6 * 162, 4 * 314), '#171b23')
         x, y = self.slot % 6 * 162, self.slot // 6 * 314
-        self.canvas.paste(image.resize((162, 288), Image.Resampling.BILINEAR), (x, y))
+        self.canvas.paste(self.tile(image), (x, y))
         ImageDraw.Draw(self.canvas).text((x + 5, y + 290), label, fill='white', font=self.face)
         self.slot += 1
         if self.slot == 24:
@@ -84,10 +88,14 @@ def scan(source: Path, stage: Path, at=None, step=None):
         name = str(path.relative_to(root))
         try:
             info = describe(path)
-            times = _times(info['duration_ms'], at, step)
+            last = tail = None
+            if info['type'] == 'video' and not at and not step:
+                last, tail = last_sample(path)
+            times = _times(info['duration_ms'], at, step, last)
             info.update(id=index, file=name, page=sheet.page, times_ms=times)
             for ms in times:
-                sheet.add(sample(path, ms), f'{index:03}  {clock(ms)[3:].replace(",", ".")}')
+                image = tail if ms == last else sample(path, ms)
+                sheet.add(image, f'{index:03}  {clock(ms)[3:].replace(",", ".")}')
         except (OSError, ValueError, av.FFmpegError) as exc:
             raise ValueError(f'{name}：选片失败：{exc}') from exc
         items.append(info)

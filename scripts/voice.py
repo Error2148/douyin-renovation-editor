@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 import av
 import numpy as np
 
-from alignment import boundaries
+from alignment import boundaries, speech_tokens
 from media import RATE, ROOT, resolve
 from pauses import tighten
 
@@ -19,6 +19,8 @@ from pauses import tighten
 _MODEL = ROOT / 'voice'
 _MS = RATE // 1000
 _MAX_TEMPO = 1.12
+# Conversational Mandarin, including normal pauses. Native cadence varies per text.
+_CHARS_PER_SECOND = 4.75
 
 
 @dataclass
@@ -26,6 +28,7 @@ class Take:
     last: int  # One-based, inclusive. The dictionary key is the first cue.
     samples: np.ndarray
     pauses: list[dict]
+    tokens: list | None = None
 
     @property
     def duration_ms(self):
@@ -61,7 +64,7 @@ def _engine(rules):
         )
         config = sherpa.OfflineTtsConfig(
             model=sherpa.OfflineTtsModelConfig(vits=vits, provider='cpu', num_threads=2),
-            # Melo marks even commas as sentence breaks. Run a short promo in
+            # Melo marks even commas as sentence breaks. Run the whole take in
             # one pass and leave silence untouched until we can measure it.
             rule_fsts=','.join(rules), max_num_sentences=-1, silence_scale=1.0,
         )
@@ -118,13 +121,9 @@ def _trim(samples):
     return samples
 
 
-def _fit(samples, available):
-    if len(samples) <= available or len(samples) > available * _MAX_TEMPO:
+def _tempo(samples, tempo):
+    if tempo == 1:
         return samples
-    # atempo preserves pitch but rounds to waveform boundaries. Leave a small
-    # margin and measure its actual output rather than slicing off the tail.
-    target = available - min(24 * _MS, available // 30)
-    tempo = min(_MAX_TEMPO, len(samples) / target)
     graph = av.filter.Graph()
     graph.link_nodes(
         graph.add_abuffer(sample_rate=RATE, format='flt', layout='mono'),
@@ -142,9 +141,18 @@ def _fit(samples, available):
             parts.append(graph.pull().to_ndarray()[0])
         except av.error.EOFError:
             break
-    if not parts or sum(map(len, parts)) > available:
-        return samples
+    if not parts:
+        raise ValueError('人声过短，无法保调变速')
     return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+
+def _fit(samples, available):
+    if len(samples) <= available or len(samples) > available * _MAX_TEMPO:
+        return samples
+    # atempo rounds to waveform boundaries. Leave a small margin; never cut the tail.
+    target = available - min(24 * _MS, available // 30)
+    fitted = _tempo(samples, min(_MAX_TEMPO, len(samples) / target))
+    return fitted if len(fitted) <= available else samples
 
 
 def _save(path, samples):
@@ -158,8 +166,8 @@ def _save(path, samples):
         temp.unlink(missing_ok=True)
 
 
-def _runs(cues, files):
-    """Recorded lines and non-narrated screens are fixed timeline anchors."""
+def _runs(cues, files, readings):
+    """Keep one spoken script per take, independent of the displayed wording."""
     first = 1
     while first <= len(cues):
         last = first
@@ -167,14 +175,87 @@ def _runs(cues, files):
             if str(first) not in files:
                 while last < len(cues) and cues[last][2] == '配音' and str(last + 1) not in files:
                     last += 1
-            yield first, last
+            lines = [readings.get(str(i), cues[i - 1][3]) for i in range(first, last + 1)]
+            yield first, last, lines
         first = last + 1
+
+
+def _text(lines):
+    # Only the writer's punctuation, not a line wrap or shot change, marks a pause.
+    return ''.join(line.strip() for cue in lines for line in cue.splitlines())
+
+
+def _cache_waves(entries, waves, keep):
+    for prompt, wav in zip(entries, waves, strict=True):
+        samples = _trim(_recording(wav))
+        _save(entries[prompt], samples)
+        if keep is not None:
+            keep[prompt] = samples
+
+
+def _batch_takes(runs, files, cache, backend, speaker, story):
+    if backend == 'mambo-pure':
+        import mambo_voice
+        prompts = {i: _text(lines) for i, _, lines in runs if str(i) not in files}
+        targets = {t: cache / f'mambo-pure-{RATE}-{mambo_voice.pure_cache_key(t, story)}.npy'
+                   for t in dict.fromkeys(prompts.values())}
+    else:
+        import qwen_voice as qwen
+        prompts = {i: qwen.Prompt(_text(lines), speaker or 'Vivian', story)
+                   for i, _, lines in runs if str(i) not in files}
+        # The Chinese guide is the same dry take an A/B run of Vivian would generate.
+        guides = {p: cache / f'qwen3-{RATE}-{qwen.cache_key(p)}.npy'
+                  for p in dict.fromkeys(prompts.values())}
+        targets = guides
+        if backend == 'mambo':
+            import mambo_voice
+            targets = {p: cache / f'mambo-{RATE}-{mambo_voice.cache_key(g.name)}.npy'
+                       for p, g in guides.items()}
+
+    takes = {}
+    missing = {}
+    for p, path in targets.items():
+        if path.is_file():
+            takes[p] = np.load(path, allow_pickle=False)
+        else:
+            missing[p] = path
+    if missing and backend == 'mambo-pure':
+        print(f'本地纯曼波直读，生成 {len(missing)} 段新旁白…', flush=True)
+        _cache_waves(missing, mambo_voice.synthesize_pure(list(missing), story), takes)
+    elif missing:
+        fresh = missing
+        if backend == 'mambo':
+            mambo_voice.check(p.text for p in missing)
+            fresh = {p: guides[p] for p in missing if not guides[p].is_file()}
+        if fresh:
+            print(f'本地千问 3 TTS · {speaker or "Vivian"}，生成 {len(fresh)} 段新旁白…', flush=True)
+            _cache_waves(fresh, qwen.synthesize(list(fresh)), takes if backend == 'qwen3' else None)
+        if backend == 'mambo':
+            print(f'本地曼波中文，按整段中文引读生成 {len(missing)} 段旁白…', flush=True)
+            inputs = [(p.text, str(guides[p].resolve())) for p in missing]
+            _cache_waves(missing, mambo_voice.synthesize(inputs, RATE), takes)
+    return {i: takes[p] for i, p in prompts.items()}
+
+
+def _paced_take(last, samples, lines, speed, story, name):
+    # Keep room to change speakers or respond to the owner's request. Never insert silence.
+    samples, pauses = tighten(samples, synthetic_pause_ms=260 if story else 140)
+    count = sum(ch.isalnum() for line in lines for ch in line)
+    if not count:
+        raise ValueError(f'{name}旁白需要可朗读的文本')
+    # Measure the whole utterance so pauses and emphasis within it remain relative.
+    tempo = len(samples) * _CHARS_PER_SECOND * speed / (count * RATE)
+    tempo = max(0.8, min(1.25, tempo))
+    audio = _tempo(samples, tempo)
+    print(f'{name} {count} 字，收停顿后 {len(samples) / RATE:.2f} 秒，'
+          f'保调 {tempo:.3f} 倍，实测 {count * RATE / len(audio):.2f} 字/秒')
+    return Take(last, audio, pauses)
 
 
 def _retime(cues, first, take, lines):
     # Move only screen boundaries. Never split, fade or rebalance at a subtitle.
     start = cues[first - 1][0]
-    points = boundaries(take.samples, lines)
+    points = boundaries(take.samples, lines, tokens=take.tokens)
     points.append(take.duration_ms)
     for index, (left, right) in enumerate(pairwise(points), first - 1):
         cues[index][:2] = [start + left, start + right]
@@ -186,16 +267,31 @@ def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
         return {}
     cues = plan['cues']
     options = plan.get('narration', {})
-    if not isinstance(options, dict) or options.keys() - {'speed', 'files', 'track'}:
-        raise ValueError('narration 应为对象，只支持 speed、files 和 track')
-    speed = options.get('speed', 1.05)
+    if not isinstance(options, dict) or options.keys() - {'engine', 'speaker', 'speed', 'readings', 'files', 'track'}:
+        raise ValueError('narration 应为对象，只支持 engine、speaker、speed、readings、files 和 track')
+    backend = options.get('engine', 'melo')
+    if backend not in ('qwen3', 'mambo-pure', 'mambo', 'melo'):
+        raise ValueError('narration.engine 只支持 qwen3、mambo-pure、mambo 或 melo')
+    speaker = options.get('speaker', 'Vivian' if backend == 'qwen3' else None)
+    if 'speaker' in options and (backend != 'qwen3' or speaker not in ('Vivian', 'Ryan')):
+        raise ValueError('narration.speaker 仅适用于 qwen3，须为 Vivian 或 Ryan')
+    story = 'story' in plan
+    # Preserve the meaning of an explicit speed; site walk-throughs default to a brisker pace.
+    batch_name = {'qwen3': '千问', 'mambo-pure': '纯曼波', 'mambo': '曼波'}.get(backend)
+    speed = options.get('speed', 1.14 if batch_name and not story else 1.05)
     if type(speed) not in (int, float) or not 0.8 <= speed <= 1.25:
         raise ValueError('narration.speed 应为 0.8 至 1.25 的数字，只控制合成语速')
     files = options.get('files', {})
     numbers = {str(i) for i, cue in enumerate(cues, 1) if cue[2] == '配音'}
     if not isinstance(files, dict) or files.keys() - numbers:
         raise ValueError('narration.files 应为对象，键为从 1 开始的「配音」字幕序号字符串')
-    runs = list(_runs(cues, files))
+    readings = options.get('readings', {})
+    if not isinstance(readings, dict) or readings.keys() - numbers:
+        raise ValueError('narration.readings 应为对象，键为从 1 开始的「配音」字幕序号字符串')
+    for key, line in readings.items():
+        if not isinstance(line, str) or not any(ch.isalnum() for ch in line):
+            raise ValueError(f'narration.readings 第 {key} 条须填写整句非空、可朗读的文字')
+    runs = list(_runs(cues, files, readings))
     if 'track' in options:
         if files or len(runs) != 1:
             raise ValueError('narration.track 需要一组连续的「配音」字幕，不能跨原声、仅字或与逐句录音混用')
@@ -205,48 +301,67 @@ def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
         return {}
 
     cache.mkdir(parents=True, exist_ok=True)
+    batch = {}
+    if batch_name and 'track' not in options and len(files) < len(numbers):
+        batch = _batch_takes(runs, files, cache, backend, speaker, story)
+    follow = bool(batch) and not files and len(numbers) == len(cues)
     result = {}
     overflow = []
     engine = stamp = None
-    for first, last in runs:
+    for first, last, lines in runs:
         start = cues[first - 1][0]
         stop = cues[last][0] if last < len(cues) else plan['shots'][-1][0]
         slot = stop - start
         label = str(first) if first == last else f'{first}–{last}'
-        lines = [cue[3] for cue in cues[first - 1:last]]
         recorded_line = str(first) in files
         try:
-            if recorded_line or 'track' in options:
-                source = resolve(base, files[str(first)] if recorded_line else options['track'])
-                with source.open('rb') as stream:
-                    key = file_digest(stream, 'sha256').hexdigest()
+            if first in batch:
+                take = _paced_take(last, batch[first], lines, speed, story, batch_name)
             else:
-                source = None
-                if stamp is None:
-                    rules, stamp = _model_files()
-                # Only the writer's punctuation, not a line wrap or shot change, marks a pause.
-                text = ''.join(line.strip() for cue in lines for line in cue.splitlines())
-                key = sha256(repr(('continuous', stamp, float(speed), text)).encode()).hexdigest()
-
-            entry = cache / f'voice-v1-{RATE}-{key}.npy'
-            if entry.is_file():
-                samples = np.load(entry, allow_pickle=False)
-            else:
-                if source is not None:
-                    samples = _recording(source)
+                if recorded_line or 'track' in options:
+                    source = resolve(base, files[str(first)] if recorded_line else options['track'])
+                    with source.open('rb') as stream:
+                        key = file_digest(stream, 'sha256').hexdigest()
                 else:
-                    if engine is None:
-                        engine = _engine(rules)
-                    samples = _synthesize(engine, text, speed)
-                samples = _trim(samples)
-                _save(entry, samples)
+                    source = None
+                    if stamp is None:
+                        rules, stamp = _model_files()
+                    text = _text(lines)
+                    key = sha256(repr(('continuous', stamp, float(speed), text)).encode()).hexdigest()
 
-            if recorded_line:
-                take = Take(last, _fit(samples, slot * _MS), [])
-            else:
-                take = Take(last, *tighten(samples))
-                if take.duration_ms <= slot:
-                    _retime(cues, first, take, lines)
+                entry = cache / f'voice-v1-{RATE}-{key}.npy'
+                if entry.is_file():
+                    samples = np.load(entry, allow_pickle=False)
+                else:
+                    if source is not None:
+                        samples = _recording(source)
+                    else:
+                        if engine is None:
+                            engine = _engine(rules)
+                        samples = _synthesize(engine, text, speed)
+                    samples = _trim(samples)
+                    _save(entry, samples)
+
+                if recorded_line:
+                    take = Take(last, _fit(samples, slot * _MS), [])
+                else:
+                    take = Take(last, *tighten(samples))
+
+            if measure:
+                # Show what was heard before alignment, even if this take won't fit.
+                take.tokens = speech_tokens(take.samples)
+                heard = ''.join(token for _, token in take.tokens).strip()
+                if not any(c.isalnum() for c in heard):
+                    heard = '未识别到文字，请核对录音'
+                print(f'字幕 {label} 干声听写｜{heard}')
+            if follow:
+                from retime import follow_voice
+                original = [(cue[0], cue[1]) for cue in cues]
+                _retime(cues, first, take, lines)
+                follow_voice(plan, original, base)
+                slot = plan['shots'][-1][0] - start
+            elif not recorded_line and take.duration_ms <= slot:
+                _retime(cues, first, take, lines)
             result[first] = take
         except (OSError, ValueError, RuntimeError, av.error.FFmpegError) as exc:
             raise ValueError(f'第 {label} 条字幕配音失败：{exc}') from exc

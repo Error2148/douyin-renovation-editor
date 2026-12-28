@@ -33,13 +33,26 @@ def _engine():
 class Transcriber:
     """Feed one track in order; token times start at the first audio sample."""
 
-    def __init__(self):
+    def __init__(self, span_ms=None):
+        self._start = self._seen = 0
+        self._end = None
+        if span_ms is not None:
+            start, end = span_ms
+            if not 0 <= start < end:
+                raise ValueError('听写区间须满足 0 ≤ 起点 < 终点，单位毫秒')
+            self._start = start * _RATE // 1000
+            self._end = end * _RATE // 1000
         self._converter = av.AudioResampler(format='flt', layout='mono', rate=_RATE)
         # A 30s promo and AAC padding fit one utterance. Bound memory for long rushes.
         self._pcm = np.empty(31 * _RATE, dtype=np.float32)
-        self._size = self._offset = 0
+        self._size = 0
+        self._offset = self._start
         self._text = []
         self._tokens = []
+
+    @property
+    def complete(self):
+        return self._end is not None and self._seen >= self._end
 
     def _emit(self, size):
         engine = _engine()
@@ -59,6 +72,13 @@ class Transcriber:
     def push(self, frame):
         for block in self._converter.resample(frame):
             src = np.frombuffer(block.planes[0], dtype=np.float32, count=block.samples)
+            if self._end is not None:
+                # Trim PCM before recognition: a later occurrence can bias the first.
+                left = self._seen
+                self._seen += block.samples
+                if self._seen <= self._start or left >= self._end:
+                    continue
+                src = src[max(0, self._start - left):self._end - left]
             while src.size:
                 n = min(src.size, self._pcm.size - self._size)
                 self._pcm[self._size:self._size + n] = src[:n]
@@ -72,16 +92,20 @@ class Transcriber:
 
     def finish(self):
         self.push(None)
+        if self._end is not None and self._seen <= self._start:
+            raise ValueError('听写起点已超出音轨，请核对毫秒数')
         if self._size:
             self._emit(self._size)
         return {'text': ''.join(self._text), 'tokens': self._tokens}
 
 
-def transcribe(path: Path) -> dict:
+def transcribe(path: Path, span_ms=None) -> dict:
     with av.open(str(path), options={'protocol_whitelist': 'file'}) as source:
         if not source.streams.audio:
             raise ValueError(f'文件没有音轨，无法识别人声：{path}')
-        listener = Transcriber()
+        listener = Transcriber(span_ms)
         for frame in source.decode(audio=0):
             listener.push(frame)
+            if listener.complete:
+                break
     return listener.finish()

@@ -1,0 +1,17 @@
+# GPT-SoVITS v2, Chinese inference only. Windows x64, CPython 3.12.
+torch==2.8.0+cu128
+torchaudio==2.8.0+cu128
+numpy==1.26.4
+numba==0.61.2
+scipy==1.15.3
+librosa==0.10.2
+soundfile==0.14.0
+transformers==4.49.0
+huggingface-hub==0.36.2
+x-transformers==1.44.8
+onnxruntime==1.32.0
+cn2an==0.5.24
+pypinyin==0.56.0
+jieba-fast @ https://huggingface.co/lj1995/GPT-SoVITS-windows-package/resolve/c8b61d4f627d1f02e74c1ba158a4844051d2289f/wheels/cu128/jieba_fast-0.53-cp312-cp312-win_amd64.whl#sha256=d59bc49c0bf1be2f20d0066ffa53e18bccba39f310bde7e470564d0165dc250b
+opencc-python-reimplemented==0.1.7
+setuptools==80.10.2

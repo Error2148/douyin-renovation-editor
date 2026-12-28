@@ -91,7 +91,16 @@ def _onset(power, before, token, following):
     return guess
 
 
-def boundaries(samples: np.ndarray, lines: list[str]) -> list[int]:
+def speech_tokens(samples: np.ndarray) -> list:
+    """Recognized syllables relative to the final dry take, before subtitle normalization."""
+    listener = Transcriber()
+    frame = av.AudioFrame.from_ndarray(samples[None, :], format='flt', layout='mono')
+    frame.sample_rate = RATE
+    listener.push(frame)
+    return listener.finish()['tokens']
+
+
+def boundaries(samples: np.ndarray, lines: list[str], *, tokens=None) -> list[int]:
     """Return screen starts in milliseconds relative to this take, not the video."""
     if not lines:
         return []
@@ -102,11 +111,7 @@ def boundaries(samples: np.ndarray, lines: list[str]) -> list[int]:
     screens = [_words([(0, line)])[0] for line in lines]
     if not all(screens):
         raise ValueError('连续旁白的每屏字幕都要有可朗读的文字')
-    listener = Transcriber()
-    frame = av.AudioFrame.from_ndarray(samples[None, :], format='flt', layout='mono')
-    frame.sample_rate = RATE
-    listener.push(frame)
-    heard, times = _words(listener.finish()['tokens'])
+    heard, times = _words(speech_tokens(samples) if tokens is None else tokens)
     script = [word for screen in screens for word in screen]
     links = _align(script, heard)
 

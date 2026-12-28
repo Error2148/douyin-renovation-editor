@@ -4,6 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
+from story import validate_story
+
 
 def clock(ms):
     seconds, millis = divmod(ms, 1000)
@@ -56,6 +58,7 @@ def prepare(plan):
         caption = '\n'.join(lines)
         blocks.append(f"{i}\n{clock(start)} --> {clock(end)}\n{caption}\n\n")
         previous = end
+    validate_story(plan)
     return cuts, ''.join(blocks)
 
 
