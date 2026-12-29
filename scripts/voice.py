@@ -276,9 +276,14 @@ def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
     if 'speaker' in options and (backend != 'qwen3' or speaker not in ('Vivian', 'Ryan')):
         raise ValueError('narration.speaker 仅适用于 qwen3，须为 Vivian 或 Ryan')
     story = 'story' in plan
-    # Preserve the meaning of an explicit speed; site walk-throughs default to a brisker pace.
     batch_name = {'qwen3': '千问', 'mambo-pure': '纯曼波', 'mambo': '曼波'}.get(backend)
-    speed = options.get('speed', 1.14 if batch_name and not story else 1.05)
+    if 'speed' in options:
+        speed = options['speed']
+    elif backend == 'mambo-pure':
+        speed = 1.08
+    else:
+        # Preserve the original timing of projects using legacy engines.
+        speed = 1.14 if batch_name and not story else 1.05
     if type(speed) not in (int, float) or not 0.8 <= speed <= 1.25:
         raise ValueError('narration.speed 应为 0.8 至 1.25 的数字，只控制合成语速')
     files = options.get('files', {})

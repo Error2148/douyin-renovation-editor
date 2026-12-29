@@ -57,7 +57,9 @@
 2. 新片直接用 [MamboTTS 原版模型和样音](https://github.com/Tsukimisaka/MamboTTS/releases/tag/v1.2.1) 在本机朗读整段中文，不调用千问，不上传文案或录音。想重配就说“重新配音，保留旧版”。Agent 从原素材重新对齐字幕和镜头，不混入旧旁白。
 3. 无法合成时停止，不换声。检查是否在**同一工具目录**启用了纯曼波。`启用曼波.cmd` 是旧版中文引导流程，不要用它代替 `启用纯曼波.cmd`。**声线只供内部试听，商用前另行确认音色及素材授权。**
 
-新计划写 `"narration":{"engine":"mambo-pure"}`，不填 `speaker`。从本版起，省略 `engine` 也用纯曼波。**原样复剪旧片**时保留原计划指定的引擎；旧版未指定引擎而要复现原声线，在计划副本的 `narration` 中补 `"engine":"melo"`。时间轴和读法见[制作手册](references/editing.md)。
+**实拍和住户故事的纯曼波语速统一为 `1.08`，每秒约 5.1 个字。** 新计划写 `"narration":{"engine":"mambo-pure"}`，不填 `speaker` 和 `speed`。省略 `engine` 也用纯曼波。已指定的 `speed` 优先，不会再叠加提速。
+
+**原样复剪旧片**时保留指定的引擎和语速。旧版纯曼波未写 `speed` 的，复现旧节奏时在副本里补上实拍 `1.14` 或故事 `1.05`。要恢复早期未指定引擎时的 Melo 声线，在副本的 `narration` 中补 `"engine":"melo"`。时间轴和读法见[制作手册](references/editing.md)。
 
 ## 给维护人
 
