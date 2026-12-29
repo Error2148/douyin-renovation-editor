@@ -35,7 +35,7 @@ def _models():
         import listen
         listen._engine().create_stream()
 
-        stage = '本地配音（voice）'
+        stage = '旧项目配音（Melo）'
         print(stage, flush=True)
         import voice
         rules, _ = voice._model_files()
@@ -86,7 +86,8 @@ def main():
     except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
         print(f'离线自检失败｜{stage}：{exc}', file=sys.stderr)
         return 1
-    print(f'离线自检通过｜libx264、aac 编码器已打开，中文字体可用，识别和配音模型已加载，旧作目录已检索（{count} 条）。')
+    print(f'离线自检通过｜libx264、aac 编码器已打开，中文字体可用，识别和旧项目 Melo 模型已加载，旧作目录已检索（{count} 条）。')
+    print('新片配音只用纯曼波直读，不含在基础自检中。首次使用请在安装目录运行「启用纯曼波.cmd」。')
     return 0
 
 

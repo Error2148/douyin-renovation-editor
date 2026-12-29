@@ -269,7 +269,7 @@ def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
     options = plan.get('narration', {})
     if not isinstance(options, dict) or options.keys() - {'engine', 'speaker', 'speed', 'readings', 'files', 'track'}:
         raise ValueError('narration 应为对象，只支持 engine、speaker、speed、readings、files 和 track')
-    backend = options.get('engine', 'melo')
+    backend = options.get('engine', 'mambo-pure')
     if backend not in ('qwen3', 'mambo-pure', 'mambo', 'melo'):
         raise ValueError('narration.engine 只支持 qwen3、mambo-pure、mambo 或 melo')
     speaker = options.get('speaker', 'Vivian' if backend == 'qwen3' else None)

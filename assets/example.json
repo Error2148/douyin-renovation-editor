@@ -13,6 +13,7 @@
     [18750, "试开侧拍.mp4", 4000, "侧面看两者错开，给出实际间隙"],
     [22500, "本人出镜.mp4", 13200, "本人说完邀请，留一个收手动作，不另加片尾卡"]
   ],
+  "narration": {"engine": "mambo-pure"},
   "music": "@/audio/beat.wav",
   "sounds": [
     {"path": "旧抽屉.mp4", "start_ms": 2410, "in_ms": 2860, "duration_ms": 440},

@@ -25,5 +25,5 @@ if not exist "%PY%" (
 )
 uv pip install --python "%PY%" --torch-backend cu128 -r scripts\mambo-pure-requirements.txt || exit /b 1
 "%PY%" -B -X utf8 scripts\mambo_assets.py --pure || exit /b 1
-echo 纯曼波中文已启用：GPT-SoVITS v2 原版直读。未更改默认声线。
+echo 已启用新片默认配音：纯曼波中文直读，不经过千问。
 exit /b 0
