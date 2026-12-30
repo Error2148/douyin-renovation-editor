@@ -61,6 +61,8 @@ def _install_files(files, root, backup, undo):
                 raise ValueError(f'程序文件位置已被占用：{dest}')
             if src == dest or filecmp.cmp(src, dest, shallow=False):
                 continue
+            if rel.parent == Path('assets/pickups'):
+                raise ValueError(f'本机同名补镜文件内容不同，未覆盖：{dest}')
             saved = backup / rel
             saved.parent.mkdir(parents=True, exist_ok=True)
             dest.rename(saved)
@@ -71,13 +73,55 @@ def _install_files(files, root, backup, undo):
         shutil.copyfile(src, dest)
 
 
-def install(agent):
-    from bundle import release_files
-    from intake import import_videos
-
+def _destination():
     root = Path(os.environ['LOCALAPPDATA']).resolve() / _NAME
     if root.resolve() != root:
         raise ValueError(f'安装目录指向其他位置，未覆盖：{root}')
+    workspace = root / '小情工作区'
+    if workspace.resolve() != workspace or (workspace / '账号旧作').resolve() != workspace / '账号旧作':
+        raise ValueError('工作区或账号旧作指向其他目录，未修改')
+    return root, workspace
+
+
+def _originals(workspace):
+    from intake import import_videos
+
+    source = ROOT / '小情工作区' / '账号旧作'
+    if source.resolve() != source:
+        raise ValueError('随包旧作目录不能是链接')
+    if source != workspace / '账号旧作':
+        import_videos([source], workspace / '账号旧作')
+
+
+def _materials_only():
+    from bundle import release_files
+
+    root, workspace = _destination()
+    if not all((root / name).is_file() for name in ('studio.cmd', 'scripts/wish.py', 'runtime/python.exe')):
+        raise ValueError('未找到支持补镜的本机剪辑工具，请先双击「一键安装.cmd」。')
+    if ROOT == root:
+        raise ValueError('请在新下载的 Windows 完整包解压目录中运行「只导入素材.cmd」。')
+    # Only the curated library is static. Account videos use the editor's deduplicating importer.
+    clips = [p for p in release_files() if p.parent == ROOT / 'assets/pickups']
+    print('正在导入旧作和补镜，不更新程序、配音或已有项目…', flush=True)
+    with TemporaryDirectory(dir=root, prefix='.导入-') as tmp, ExitStack() as undo:
+        _install_files(clips, root, Path(tmp), undo)
+        _originals(workspace)
+        undo.pop_all()
+    print('素材导入完成。下次剪片可直接说“用以前的画面剪一条”。')
+    _counts(root, workspace)
+
+
+def _counts(root, workspace):
+    total = sum(1 for _ in media_files(workspace / '账号旧作', VIDEO))
+    clips = sum(1 for _ in (root / 'assets/pickups').glob('*.mp4'))
+    print(f'本机旧作：{total} 条｜无字补镜：{clips} 段')
+
+
+def install(agent):
+    from bundle import release_files
+
+    root, workspace = _destination()
     entry = _skills(agent).resolve() / _NAME / 'SKILL.md'
     if entry.resolve() != entry or (entry.exists() and _MARK not in entry.read_text(encoding='utf-8-sig')):
         raise ValueError(f'已有同名技能或目录链接，未覆盖：{entry}')
@@ -87,9 +131,6 @@ def install(agent):
         if any((root / src.relative_to(ROOT)).exists() for src in files):
             raise ValueError(f'安装目录内已有同名文件，未覆盖：{root}')
     root.mkdir(parents=True, exist_ok=True)
-    workspace = root / '小情工作区'
-    if workspace.resolve() != workspace or (workspace / '账号旧作').resolve() != workspace / '账号旧作':
-        raise ValueError('工作区或账号旧作指向其他目录，未修改')
     print('正在安装到当前 Windows 用户，保留已有素材和项目…', flush=True)
     with TemporaryDirectory(dir=root, prefix='.安装-') as tmp, ExitStack() as undo:
         _install_files(files, root, Path(tmp), undo)
@@ -97,20 +138,15 @@ def install(agent):
         check = subprocess.run([root / 'runtime/python.exe', '-B', '-X', 'utf8', root / 'scripts/doctor.py'], cwd=root)
         if check.returncode:
             raise ValueError('完整包自检未通过，未启用新版本')
-        source = ROOT / '小情工作区' / '账号旧作'
-        if ROOT != root and source.is_dir():
-            if source.resolve() != source:
-                raise ValueError('随包旧作目录不能是链接')
-            if next(media_files(source, VIDEO), None):
-                import_videos([source], workspace / '账号旧作')
+        _originals(workspace)
         entry.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=entry.parent) as temp:
             pending = Path(temp) / 'entry.tmp'
             pending.write_text(text, encoding='utf-8')
             pending.replace(entry)
         undo.pop_all()
-    count = sum(1 for _ in media_files(workspace / '账号旧作', VIDEO))
-    print(f'基础安装完成｜星钻修缮小情\n技能入口：{entry}\n工作区：{workspace}\n本机旧作：{count} 条')
+    print(f'基础安装完成｜星钻修缮小情\n技能入口：{entry}\n工作区：{workspace}')
+    _counts(root, workspace)
     print('请在当前 Agent 确认已发现 douyin-renovation-editor。未刷新时新开会话或重启客户端。')
     print(f'基础安装不含新片配音准备。默认纯曼波由一键安装自动准备，也可运行「{root / "启用纯曼波.cmd"}」。')
 
@@ -119,6 +155,9 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) > 2:
             raise ValueError('用法：install.cmd [客户端名称或带引号的技能目录]')
-        install(sys.argv[1] if len(sys.argv) == 2 else '')
+        if sys.argv[1:] == ['--materials-only']:
+            _materials_only()
+        else:
+            install(sys.argv[1] if len(sys.argv) == 2 else '')
     except (ImportError, OSError, ValueError, RuntimeError) as exc:
         sys.exit(f'安装失败：{exc}')

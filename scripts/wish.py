@@ -50,7 +50,7 @@ def start(wish, sources, archive, output):
         else:
             print('没有使用新片，也没有选片目录。先查本机获准复用的旧作和实拍。'
                   '只有主题目录时，请提供自己的视频或照片，不能把目录当成原片。')
-    print('先看现场，找一件观众在意的事。find 查相似旧作，bank 查本机私有补镜；写口播后先 time 实测再排镜。')
+    print('先看现场，找一件观众在意的事。find 查相似旧作，bank 查随包补镜；写口播后先 time 实测再排镜。')
     print('本条没指定声音就用纯曼波女声；明确要男声时给 time 加 --voice ryan。住户揭晓另加 --story。')
 
 
@@ -176,7 +176,7 @@ def bank(terms):
 
     records = _inventory()
     if not records:
-        print('本机没有私有补镜。公开版不附视频。可用 import 导入有权复用的本人旧作，再用 find 查找、borrow 取段。')
+        print('本机没有补镜。请解压 Windows 完整包，双击「只导入素材.cmd」。也可用 import 导入本人旧作、borrow 取段。')
         return
     labels = {row['id']: f"{row['id']} {row['label']}".casefold() for row in records}
     wanted = _terms(' '.join(terms), labels.values())

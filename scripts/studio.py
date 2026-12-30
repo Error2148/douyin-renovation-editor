@@ -454,7 +454,7 @@ def _start():
     print('查旧作不需要登录：studio.cmd find "厨房 量房"。要把工具和账号旧作一起转交，双击「打包旧作.cmd」。')
     print('\n第一次用：把完整 ZIP 交给本机 Agent，说“帮我安装这个 ZIP”。')
     print('已安装：直接发来实拍，说“按小情以前的风格，帮我剪一条”。')
-    print('用 wish 接收原话和素材，borrow 取本机旧作片段，bank 查私有补镜。time 默认纯曼波女声；指定男声加 --voice ryan，住户揭晓另加 --story。')
+    print('用 wish 接收原话和素材，borrow 取本机旧作片段，bank 查随包补镜。time 默认纯曼波女声；指定男声加 --voice ryan，住户揭晓另加 --story。')
 
 
 def main():
