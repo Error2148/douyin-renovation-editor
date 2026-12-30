@@ -7,6 +7,8 @@ asr/tokens.txt
 assets/audio/beat.wav
 assets/audio/ding.wav
 assets/audio/guitar.wav
+assets/audio/morning.wav
+assets/audio/neighbour.wav
 assets/audio/pop.wav
 assets/audio/reveal.wav
 assets/audio/stop.wav
@@ -897,8 +899,10 @@ runtime/vcruntime140.dll
 runtime/vcruntime140_1.dll
 runtime/winsound.pyd
 scripts/alignment.py
+scripts/borrow.py
 scripts/bundle.py
 scripts/catalog.py
+scripts/cover.py
 scripts/doctor.py
 scripts/download.ps1
 scripts/install.py
@@ -915,12 +919,14 @@ scripts/pauses.py
 scripts/picture.py
 scripts/prepare.py
 scripts/qwen_voice.py
+scripts/ready_voice.py
 scripts/retime.py
 scripts/scan.py
 scripts/sound.py
 scripts/story.py
 scripts/studio.py
 scripts/voice.py
+scripts/wish.py
 studio.cmd
 voice/LICENSE
 voice/date.fst
@@ -929,6 +935,7 @@ voice/model.onnx
 voice/number.fst
 voice/phone.fst
 voice/tokens.txt
+一键安装.cmd
 启用千问.cmd
 启用曼波.cmd
 启用纯曼波.cmd

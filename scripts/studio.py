@@ -8,8 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from media import ROOT, media_files, prepare_workspace, shots
-from prepare import caption_guide, prepare
+from media import FPS, ROOT, STILLS, VIDEO, media_files, prepare_workspace, shots
+from prepare import anchor_frames, caption_guide, prepare
 
 
 @contextmanager
@@ -60,13 +60,58 @@ def _load(path):
     plan = json.loads(source.decode('utf-8-sig'))
     prepare(plan)
     caption_guide(plan, None)
-    allowed = {'说明', 'shots', 'speeds', 'cues', 'layout', 'titles', 'stickers', 'narration', 'music', 'sounds', 'mix', 'story', 'actions'}
+    allowed = {'说明', 'shots', 'speeds', 'cues', 'layout', 'titles', 'stickers', 'narration', 'music',
+               'sounds', 'mix', 'story', 'actions', 'anchor', 'masks', 'screens', 'photo_moves'}
     if plan.keys() - allowed:
         raise ValueError('无法识别的剪辑字段：' + ', '.join(plan.keys() - allowed))
     if 'mix' in plan and {'sounds', 'narration', 'music'} & plan.keys():
         raise ValueError('mix 是已合成的完整声音，请移除 sounds、music 和 narration')
-    shots(plan, path.parent)
-    return plan, source
+    cuts = shots(plan, path.parent)
+    if any(c.path and c.path.is_relative_to(ROOT / '小情工作区' / '账号旧作') for c in cuts):
+        raise ValueError('不要直接剪入带旧声旧字的发布版。用 bank 找无字实拍，或用 borrow 取出干净段。')
+    from wish import review_pickups
+    review_pickups(cuts, path.parent, story='story' in plan)
+    return plan, source, cuts
+
+
+def _screening(plan, base, cuts):
+    """Select from the retimed master, not from intended shot descriptions."""
+    points = {}
+
+    def sample(start, end, label):
+        first = round(start * FPS / 1000)
+        stop = round(end * FPS / 1000)
+        # A very short shot may have only one or two distinct frames.
+        for index in (first, (first + stop) // 2, stop - 1):
+            points[index] = f'{label}  帧{index}'
+
+    story = plan.get('story')
+    if story:
+        cues = plan['cues']
+        # Skip the time card: the last line over actual old footage is the one
+        # which can prematurely describe something still off screen.
+        last = story.get('bridge', len(cues) + 1) - 2
+        sample(*cues[last][:2], '揭晓前')
+        first = story['reveal_shot'] - 1
+        sample(plan['shots'][first - 1][0], plan['shots'][first][0], '成屋')
+    else:
+        brief = base / '愿望.json'
+        if not brief.is_file():
+            return points
+        files = json.loads(brief.read_text(encoding='utf-8-sig'))['本次素材']
+        if not files:
+            return points
+        submitted = {Path(name) for name in files}
+        chosen = [i for i, cut in enumerate(cuts) if cut.path in submitted]
+        if not chosen:
+            print('选镜复查｜本次给的实拍一镜也没用。核对愿望和选片，不能让旧作代替她要展示的事。')
+        elif len(chosen) != len(cuts):
+            # Source identity comes from the resolved paths; cut times come from
+            # this edition after narration, which can move the original cuts.
+            for i in chosen:
+                start = plan['shots'][i - 1][0] if i else 0
+                sample(start, plan['shots'][i][0], f'本次镜{i + 1}')
+    return points
 
 
 def _rhythm(plan):
@@ -90,6 +135,23 @@ def _rhythm(plan):
           f'速度 {min(speeds):.2f}–{max(speeds):.2f} 倍；'
           f'{len(cues)} 屏，中位 {median(chars):g} 字，下区 {lower_share:.0%}，换区 {changes} 次，'
           f'末屏后 {(cuts[-1] - cues[-1][1]) / 1000:.2f} 秒')
+    first = None
+    for i, (_, source, *_) in enumerate(plan['shots'], 1):
+        if Path(source).suffix.lower() in STILLS:
+            if first is None:
+                first = i
+            if i < len(cuts) - 1:
+                continue
+            last = i
+        elif first is not None:
+            last = i - 1
+        else:
+            continue
+        longest = max(range(first, last + 1), key=lambda k: cuts[k] - cuts[k - 1])
+        print(f'照片连段｜镜{first}–{last} 共 {cuts[last] - cuts[first - 1]} ms，'
+              f'最长一张是镜{longest}，{cuts[longest] - cuts[longest - 1]} ms。'
+              '一图只讲一个看点。连着翻照片时先缩稿、穿插真动作；轻推拉不能替代新信息。')
+        first = None
     if min(speeds) < 1:
         extra = {i: round((cuts[i] - cuts[i - 1]) * (1 - speed))
                  for i, speed in enumerate(speeds, 1) if speed < 1 and plan['shots'][i - 1][1] != '@bridge'}
@@ -129,12 +191,33 @@ def _story_readthrough(folder, plan):
         first -= 1
     while stop < story.get('bridge', len(lines) + 1) - 1 and stop not in claims and joins(stop - 1):
         stop += 1
+    reply = ''.join(lines[first:stop])
+    begin, end = plan['cues'][first][0], plan['cues'][stop - 1][1]
+    # A sentence may join two places even when each screen aligns with its own cut.
+    start = 0
+    scenes = []
+    for index, (cut, _, _, note) in enumerate(plan['shots'], 1):
+        if start >= end:
+            break
+        if cut > begin:
+            scenes.append(f'镜{index} {max(start, begin)}–{min(cut, end)} ms {note}')
+        start = cut
     del lines[first:stop]
     _save_json(folder / '盲读.json', {'正片': full, '少一句': ''.join(lines)})
+    brief = folder.parent / '愿望.json'
+    if brief.is_file():
+        wish = json.loads(brief.read_text(encoding='utf-8-sig'))['愿望']
+        print(f'小情原话｜{wish}\n亮相前的回应｜{reply}')
+        print('接的还是这一家人的心愿吗？若突然换成一道家具选择题，回到住户原话。'
+              '若只是换个说法重复心愿，说出眼前哪个细节让你惦记他们改完的家。')
+    if len(scenes) > 1:
+        print('同一句跨镜｜' + ' → '.join(scenes))
+        print('这句话会让人以为是同一个地方、同一次操作吗？跨房间不要连成一个位置关系或因果。'
+              '先看接点两边的固定细节；认不出是原处就分开讲。')
     mode = '只读原声和配音，略去仅字' if spoken else '纯文字故事，按屏读'
     print(f'盲读｜{mode}。对照稿去掉第 {first + 1}–{stop} 屏。只给陌生读者「正片」。'
-          '先记最想看什么、从哪一句想划走。别提示成屋画面。再问难在哪儿、她为什么肯接、接着做了什么。'
-          '再读「少一句」。只缺一句客套话、接单通知或设计建议，人物的决定和来由没少，重写回应。')
+          '先记最想看什么，别提示成屋画面。再和愿望原话比，哪些新添的事实找不到出处？'
+          '再读「少一句」。若只少了一句套话或猜出来的方案，改成有实拍依据的带看。')
 
 
 def _save_timeline(folder, plan):
@@ -148,14 +231,27 @@ def _save_timeline(folder, plan):
         from story import evidence
         proof = evidence(plan)
         print(f"住户故事｜{proof['basis']}")
-        print('接话对读｜先不看成品。哪里难住了这家人？要求说完，谁在反应，谁接下了这件事？'
-              '如果反应镜里还在列要求，核对最后几个字和画面，别让包袱过去了才接话。')
+        print('接话对读｜旧处为什么难住这家人？能认出小情，看到她在做什么吗？'
+              '没有设计过程时，可用一次查看、一句带着住户心愿的提问接到成屋。')
     elif len(plan['shots']) > 1:
-        print('逐镜对读｜只听口播能分清哪户是举例、哪户是委托吗？'
-              '看见成果时，能说出客户得到了什么，还是只听到他来找人？')
+        print('逐镜对读｜关字能认出动作吗？单问答完别换题，服务片别用无关的量房或记录顶替答案。'
+              '带看留时间，互动留话口。')
+        print('收尾对读｜只听最后一句，会等着看什么？再关声看最后一镜，手实际碰到什么、做到哪一步？'
+              '说要示范、让人看或请人判断，最后却没拍到，就删掉那一步或换题；问句也一样。')
+    if not story:
+        if 'anchor' in plan:
+            first, last, shot = plan['anchor']
+            text = ''.join(row[3] for row in cues[first - 1:last])
+            print(f'开头与答句｜「{cues[0][3]}」→ 镜{shot}「{text}」。'
+                  '时序通过不等于内容成立。封面、开头、答句和落脚处，是否还在讲同一件事？')
+        elif len(plan['shots']) > 1:
+            print('讲具体摆法、操作或两件东西的关系时，用 anchor 标出完整答句和能独立证明它的主镜。'
+                  '几处并列经历、业务范围和闲聊不强凑同一镜。')
+        print('去掉配文再看：听得出小情在帮哪种街坊、替人省什么事吗？只剩动作报菜名，不算同城片。'
+              '单问已答清、日常聊天、仅字反差按本题收尾。')
     if len(plan['shots']) > 1:
         start = cursor = 0
-        empty = '无对应台词或字幕' if story else '无对应口播'
+        empty = '无对应台词或字幕'
         for index, (end, source, _, note) in enumerate(plan['shots'], 1):
             if story and (index == story['reveal_shot'] or source == '@bridge'):
                 break
@@ -166,20 +262,20 @@ def _save_timeline(folder, plan):
                 a, b, kind, text = cues[j]
                 if a >= end:
                     break
-                if not story and kind == '仅字':
-                    continue
                 if kind != '仅字' and a < start:
                     print(f'跨镜口播｜「{text}」在镜{index}入画前 {start - a} ms 已起句。'
                           '若在指人或地点，核对说到那个词时是否还在别处。')
-                if story:
-                    role = '·回应' if j + 1 == story['reply'] else ''
-                    text = f'第{j + 1}屏{kind}{role} {text}'
+                role = '·回应' if story and j + 1 == story['reply'] else ''
+                text = f'第{j + 1}屏{kind}{role} {text}'
                 lines.append(f'{max(start, a)}–{min(end, b)} {text}')
             if story:
                 if index == story['problem_shot']:
                     note = '旧况：' + note
                 elif index == story['visit_shot']:
                     note = '接手：' + note
+                    caption = cues[cursor][3] if cursor < len(cues) and cues[cursor][0] <= start else '无当屏字幕'
+                    print(f'人物入画 {start} ms｜「{caption}」——只看到这里，会把现场的人认成业主吗？'
+                          '看接点两侧的脸、字幕和称呼，先分清角色再往下剪。')
             print(f'镜{index} {start}–{end} ms｜{note}｜' + ('；'.join(lines) or empty))
             start = end
     for a, b, _, title, _ in plan.get('titles', []):
@@ -194,9 +290,9 @@ def _save_timeline(folder, plan):
         response = proof['reply']
         print(f"小情怎么接这件事？{response['at_ms']}–{response['until_ms']} ms｜{response['text']}")
         if '\n' in response['text']:
-            print('回应的几行同时出现。若后半句是新的决定，拆开随话出字，别提前揭底再等黑卡。')
-        print('把成屋遮住，回查这句：能从委托或现场知道她为什么这样做吗？'
-              '只看到成屋用了什么，不能倒推她选它的理由。')
+            print('回应的几行同时出现。若后半句换了意思，拆开随话出字，别提前揭底。')
+        print('把成屋遮住，回查这句：住户说过吗？现场拍到了吗？只在成屋看到摆法，'
+              '不能倒推谁决定过什么、少做了什么、为什么这样设计。')
         bridge = plan['story'].get('bridge')
         needs = plan['story'].get('needs')
         if needs:
@@ -206,7 +302,12 @@ def _save_timeline(folder, plan):
             first, last = plan['cues'][bridge - 1][0], plan['cues'][-1][0]
             print(f"过门 {proof['reveal_ms'] - first} ms，整卡读全 {proof['reveal_ms'] - last} ms，"
                   f"成品 {proof['result_ms']} ms。过门抢戏就减句或直切。")
-        print(f"从 {proof['reveal_ms']} ms 起留 {proof['result_ms']} ms 看成品，逐项回看：")
+        print(f"从 {proof['reveal_ms']} ms 起留 {proof['result_ms']} ms 看成品。"
+              '关声看一遍：停得最久的是这家人最盼的变化，还是陪衬？')
+        start = proof['reveal_ms']
+        for index, (end, _, _, note) in enumerate(plan['shots'][story['reveal_shot'] - 1:], story['reveal_shot']):
+            print(f'  成屋镜{index}｜{end - start} ms｜{note}')
+            start = end
         for answer in proof['answers']:
             a, b = plan['cues'][answer['cue'] - 1][:2]
             seen = []
@@ -221,20 +322,23 @@ def _save_timeline(folder, plan):
             print(f"  揭晓 {answer['start_ms']}–{answer['end_ms']} ms：{answer['note']}")
 
 
-def _audition(base, voices, plan, timing):
+def _dry_audio(path, data):
     import numpy as np
     from output import pcm
 
+    peak = float(np.max(np.abs(data)))
+    pcm(path, (data / max(peak / 0.85, 0.01))[None, :])
+
+
+def _audition(base, voices, plan, timing):
     if not voices:
         print('无独立配音；原声或完整总混随成片检查。')
         return
     over = any(row['gap_ms'] < 0 for row in timing)
     with _output(base, '试音') as folder:
         for index, take in voices.items():
-            data = take.samples
-            peak = float(np.max(np.abs(data)))
             name = f'{index:02}' if index == take.last else f'{index:02}-{take.last:02}'
-            pcm(folder / f'{name}.wav', (data / max(peak / 0.85, 0.01))[None, :])
+            _dry_audio(folder / f'{name}.wav', take.samples)
         _save_json(folder / '配音.json', timing)
         if not over:
             _save_timeline(folder, plan)
@@ -249,9 +353,11 @@ def _run(action, path):
     from voice import narrate
 
     start = perf_counter()
-    plan, source = _load(path)
+    plan, source, cuts = _load(path)
     base = path.parent
     voices = narrate(plan, base, base / '.配音缓存', measure=action == 'voice')
+    if voices and 'anchor' in plan:
+        anchor_frames(plan)
     if 'story' in plan:
         from story import validate_story
         validate_story(plan)
@@ -278,6 +384,8 @@ def _run(action, path):
             print(f'同批选曲核对｜讲述 {bed.name} {a}–{a + cut} ms；亮相 {song.name} {b}–{b + total - cut} ms')
         with _output(base, '试排') as folder:
             (folder / '原计划.json').write_bytes(source)
+            if not voices:  # No 试音 directory to carry the timeline for a text or location-audio cut.
+                _save_timeline(folder, plan)
             if 'story' in plan:
                 _story_readthrough(folder, plan)
             if 'mix' not in plan and (voices or 'music' in plan or plan.get('sounds')
@@ -294,7 +402,8 @@ def _run(action, path):
         image_plan = dict(plan, cues=[], layout=[], titles=[], stickers=[]) if handoff else plan
         source_motion = encode(movie, image_plan, base, track)
         encoded = perf_counter()
-        result = inspect(movie, plan)
+        screening = {} if handoff else _screening(plan, base, cuts)
+        result = inspect(movie, plan, screening)
         result['source_motion'] = source_motion
         if actions:
             result['actions'] = actions
@@ -312,6 +421,20 @@ def _run(action, path):
         print(f"已解码核对 {result['frames']} 帧，{result['duration_ms'] / 1000:g} 秒，"
               f"峰值 {result['peak_dbfs']} dBFS。请看审片图并复听。")
         print('机器回听（可能有同音误识）：' + (result['readback'] or '未辨出普通话'))
+        if not handoff:
+            if screening and 'story' in plan:
+                print('话画对照/001.jpg｜左边最后一句说出口时，画面已经是右边的成屋了吗？'
+                      '收声前还在旧屋，只能邀人看、留悬念，不能指着将来的画面说眼下已经看见。')
+            elif screening:
+                print('话画对照｜把补镜全拿掉，只看这个目录里本次入选的实拍。'
+                      '先凭周围的物件认房间、用途和施工阶段，再听整段口播、读配文。'
+                      '不靠别家的画面，还能说这是给谁用、做什么的吗？不符就换讲法。')
+            print('交付前冷审｜现在单独用客户端的 read 直接读本版「回听.wav」，听返回的音频附件。'
+                  '不要经 eval 转发或用转写代替。没有听到音频就不定版。')
+            print('有独立任务工具就另请一个新观众，只给原话、MP4、回听.wav、编号图、封面和配文。'
+                  '没有工具就先只看封面和开头记下预期，再关声看画。能指出完整回答的那个镜头吗？'
+                  '没认出小情在做什么、几家像一家、后半换题，回到原片重剪。'
+                  '通过后用 finish 加本版成片目录交片，让下次选镜避开重复。')
         for warning in result['warnings']:
             print('需检查：' + warning)
 
@@ -331,7 +454,7 @@ def _start():
     print('查旧作不需要登录：studio.cmd find "厨房 量房"。要把工具和账号旧作一起转交，双击「打包旧作.cmd」。')
     print('\n第一次用：把完整 ZIP 交给本机 Agent，说“帮我安装这个 ZIP”。')
     print('已安装：直接发来实拍，说“按小情以前的风格，帮我剪一条”。')
-    print('新片配音只用纯曼波直读。首次合成前请在本工具目录运行「启用纯曼波.cmd」。')
+    print('用 wish 接收原话和素材，borrow 取本机旧作片段，bank 查私有补镜。time 默认纯曼波女声；指定男声加 --voice ryan，住户揭晓另加 --story。')
 
 
 def main():
@@ -348,14 +471,37 @@ def main():
         if path.is_dir() and (path / 'plan.json').is_file():
             path = path / 'plan.json'
         args = ['render' if path.suffix.lower() == '.json' else 'scan', str(path)]
+    if args[0] == 'cover':
+        from cover import main as cover
+        return cover(args[1:])
     parser = argparse.ArgumentParser(description='装修广告后台剪辑｜时长和源入点均为毫秒')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('start', help='准备小情工作区，显示素材数量和给本地 Agent 的指令')
+    wish = sub.add_parser('wish', help='用一句话和实拍新建本机剪辑项目')
+    wish.add_argument('brief', help='小情的愿望原话')
+    wish.add_argument('sources', nargs='*', type=Path, help='本批素材的路径，可混合文件和目录')
+    wish.add_argument('--archive', action='store_true', help='只用历史素材，不读本次素材目录')
+    sub.add_parser('bank', help='查看可复用的历史无字实拍').add_argument('terms', nargs='*')
+    excerpt = sub.add_parser('borrow', help='从本机账号旧作按源帧取原速无声画面，逐帧核对旧字')
+    excerpt.add_argument('source', type=Path, help='find 返回的本机旧作路径')
+    excerpt.add_argument('first', type=int, help='从零计的首帧号')
+    excerpt.add_argument('stop', type=int, help='最后保留的一帧之后的帧号')
+    excerpt.add_argument('project', type=Path, help='本次 wish 项目目录')
+    excerpt.add_argument('--crop', type=int, nargs=4, metavar=('左', '上', '宽', '高'), help='原画像素，默认保留全幅')
+    sub.add_parser('finish', help='冷审通过后核对交付三件套，记住本版补镜').add_argument('folder', type=Path)
+    script = sub.add_parser('time', help='先实测口播，输出可直接用于剪辑单的字幕时间')
+    script.add_argument('script', type=Path, help='UTF-8 口播稿，每行一屏，保留朗读标点')
+    script.add_argument('--voice', choices=('mambo-pure', 'ryan', 'melo'),
+                        help='默认纯曼波女声；指定男声用 ryan，复剪旧版可用 melo')
+    script.add_argument('--story', action='store_true', help='住户揭晓片按 story 的分句和节奏试读')
+    script.add_argument('--speed', type=float)
+    sub.add_parser('cover', help='从干净实拍生成独立封面，详见 cover --help')
     sub.add_parser('find', help='按主题或作品号离线选片，不解码视频').add_argument('terms', nargs='*')
     sub.add_parser('import', help='批量导入旧作并去重').add_argument('sources', type=Path, nargs='+')
     sub.add_parser('pack', help='将工具和账号旧作打成一份自用 ZIP，可先导入').add_argument('sources', type=Path, nargs='*')
     listen = sub.add_parser('listen', help='离线转写一段普通话，返回原声文本和粗略字时码')
     listen.add_argument('source', type=Path)
+    listen.add_argument('--wav', type=Path, help='另存实际解码声音供回听，文件须不存在')
     listen.add_argument('--span', type=int, nargs=2, metavar=('起始毫秒', '结束毫秒'),
                         help='只听写这一段，字时码仍从音轨开头算')
     grab = sub.add_parser('scan', help='为原片目录或单文件生成选片图')
@@ -373,6 +519,14 @@ def main():
         if opts.action == 'start':
             _start()
             return
+        if opts.action == 'bank':
+            from wish import bank
+            bank(opts.terms)
+            return
+        if opts.action == 'finish':
+            from wish import finish
+            finish(opts.folder)
+            return
         if opts.action == 'find':
             from catalog import find
             find(folder, ' '.join(opts.terms))
@@ -384,6 +538,41 @@ def main():
     import av
     start = perf_counter()
     try:
+        if opts.action == 'wish':
+            from wish import start as begin
+            begin(opts.brief, opts.sources, opts.archive, _output)
+            return
+        if opts.action == 'borrow':
+            from borrow import extract
+            from catalog import archive_key
+            if any(str(p).startswith(('//', '\\\\')) for p in (opts.source, opts.project)):
+                raise ValueError('旧作和项目须在本机')
+            source = opts.source.resolve(strict=True)
+            project = opts.project.resolve(strict=True)
+            if not source.is_relative_to(folder) or source.suffix.lower() not in VIDEO or not source.is_file():
+                raise ValueError('请用 find 返回的「账号旧作」本机视频路径')
+            if project.parent != folder.parent / '项目' or not (project / '愿望.json').is_file():
+                raise ValueError('请指定本次 wish 项目目录')
+            with _output(project, '旧作取段') as stage:
+                info = extract(source, stage, opts.first, opts.stop, opts.crop)
+                info['key'] = archive_key(source)
+                _save_json(stage / '来源.json', info)
+                print(f"旧作原速无声｜源帧 [{opts.first},{opts.stop})，{info['duration_ms']} ms。"
+                      '取段.mp4 的入点从 0 算。逐页检查每一格，旧字幕、旧转场、隐私或动作被裁掉就换段。')
+            return
+        if opts.action == 'time':
+            from voice import time_script
+            script = opts.script.resolve(strict=True)
+            draft, take = time_script(script, opts.speed, voice=opts.voice, story=opts.story)
+            with _output(script.parent, '读稿') as stage:
+                _save_json(stage / '口播.json', draft)
+                _save_json(stage / '字音.json', take.tokens)
+                _dry_audio(stage / '干声.wav', take.samples)
+                for index, (a, b, _, text) in enumerate(draft['cues'], 1):
+                    print(f'{index:02}  {a:>5}–{b:>5}  {text}')
+                print(f'实读 {take.duration_ms} ms。单独用客户端的 read 直接听「干声.wav」音频附件，'
+                      '核对多音字和句尾，再用口播.json 的两项排镜。')
+            return
         if opts.action in ('import', 'pack'):
             if opts.sources:
                 from intake import import_videos
@@ -394,7 +583,7 @@ def main():
             return
         if opts.action == 'listen':
             from listen import transcribe
-            print(json.dumps(transcribe(opts.source.resolve(strict=True), opts.span), ensure_ascii=False))
+            print(json.dumps(transcribe(opts.source.resolve(strict=True), opts.span, wav=opts.wav), ensure_ascii=False))
             return
         if opts.action == 'scan':
             from scan import scan

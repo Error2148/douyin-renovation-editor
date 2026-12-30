@@ -16,7 +16,7 @@ function Invoke-GitHub {
 try {
     $message = '未找到 GitHub CLI（gh）。'
     $gh = (Get-Command gh.exe -CommandType Application).Source
-    $message = '无法读取最新发布信息，请检查 gh 登录状态、私有仓库权限和网络。'
+    $message = '无法读取最新发布信息，请检查 gh 登录状态和网络。'
     $json = Invoke-GitHub api --hostname github.com "repos/$repo/releases/latest"
     $release = ($json -join "`n") | ConvertFrom-Json
     $tag = $release.tag_name
@@ -61,7 +61,7 @@ try {
     & $python @installArgs
     $code = $LASTEXITCODE
 } catch {
-    [Console]::Error.WriteLine("$message 也可直接解压 v3.3 或更高版本的完整包 $name 并运行 install.cmd，无需 gh。")
+    [Console]::Error.WriteLine("$message 也可直接下载 https://github.com/$repo/releases/latest/download/$name ，全部解压后运行一键安装.cmd，无需 gh。")
 } finally {
     if ($temp) {
         try {

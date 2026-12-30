@@ -6,7 +6,7 @@ if exist "%~dp0runtime\" (
   echo 本地运行环境不完整，请重新解压完整 ZIP。未联网下载。
   exit /b 1
 )
-echo 当前为源码包，正在从私有 GitHub 仓库获取正式版…
+echo 当前为源码包，正在从 GitHub Releases 获取 Windows 正式版…
 powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "%~dp0scripts\download.ps1" %*
 exit /b %errorlevel%
 

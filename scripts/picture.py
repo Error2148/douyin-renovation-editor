@@ -22,39 +22,39 @@ def _index(ms):
     return round(ms * FPS / 1000)
 
 
-def _fit(w, h):
-    scale = min(WIDTH / w, HEIGHT / h)
+def _fit(w, h, size):
+    scale = min(size[0] / w, size[1] / h)
     return max(1, round(w * scale)), max(1, round(h * scale))
 
 
-def _canvas(image):
-    if image.size == (WIDTH, HEIGHT):
+def _canvas(image, size):
+    if image.size == size:
         return image
     # Defocus only a small, aspect-filled copy. The sharp layer always fits in full.
     background = ImageOps.fit(image, (45, 80), method=Image.Resampling.BILINEAR)
     background = background.filter(ImageFilter.GaussianBlur(2)).point(_DIM)
-    background = background.resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)
-    background.paste(image, ((WIDTH - image.width) // 2, (HEIGHT - image.height) // 2))
+    background = background.resize(size, Image.Resampling.BILINEAR)
+    background.paste(image, ((size[0] - image.width) // 2, (size[1] - image.height) // 2))
     return background
 
 
-def _orient(frame, stream):
+def _orient(frame, stream, size=(WIDTH, HEIGHT)):
     # DISPLAYMATRIX uses counterclockwise degrees; legacy rotate tags use clockwise.
     angle = (frame.rotation or -float(stream.metadata.get('rotate', 0))) % 360
     if angle not in (0, 90, 180, 270):
         raise ValueError(f'不支持 {angle}° 的旋转信息，请先转正素材')
     w, h = frame.width * (stream.sample_aspect_ratio or 1), frame.height
     if angle in (90, 270):
-        h, w = _fit(h, w)
+        h, w = _fit(h, w, size)
     else:
-        w, h = _fit(w, h)
+        w, h = _fit(w, h, size)
     image = frame.to_image(width=w, height=h, interpolation='BICUBIC')
     if angle:
         image = image.transpose(Image.Transpose[f'ROTATE_{int(angle)}'])
-    return _canvas(image)
+    return _canvas(image, size)
 
 
-def _video(path, offset, count, speed, required_end, select=None):
+def _video(path, offset, count, speed, required_end, select, size):
     with av.open(str(path), options={'protocol_whitelist': 'file'}) as container:
         stream = next((s for s in container.streams.video
                        if not s.disposition & av.stream.Disposition.attached_pic), None)
@@ -109,7 +109,7 @@ def _video(path, offset, count, speed, required_end, select=None):
             while i < count and first + i * step < boundary:
                 # Decode all PTS in order, but convert only the requested preview frames.
                 if image is None and (select is None or select(i)):
-                    image = _orient(current, stream)
+                    image = _orient(current, stream, size)
                 i += 1
                 # Only repeated frames need protection against in-place overlays.
                 yield image, i < count and first + i * step < boundary
@@ -121,11 +121,11 @@ def _video(path, offset, count, speed, required_end, select=None):
             current, begin = following, end
 
 
-def _source(path, offset, count=1, speed=1, required_end=None, select=None):
+def _source(path, offset, count=1, speed=1, required_end=None, select=None, *, size=(WIDTH, HEIGHT)):
     try:
         if path is None:
             # A dedicated @bridge cut also exists in the lettering-free handoff.
-            image = Image.new('RGB', (WIDTH, HEIGHT))
+            image = Image.new('RGB', size)
         elif path.suffix.lower() in STILLS:
             if offset:
                 raise ValueError('照片的源入点应为 0 ms')
@@ -134,12 +134,12 @@ def _source(path, offset, count=1, speed=1, required_end=None, select=None):
                     raise ValueError('动图请放入 stickers，主画面请用照片或视频')
                 ImageOps.exif_transpose(source, in_place=True)
                 photo = source if source.mode == 'RGB' else source.convert('RGB')
-                size = _fit(*photo.size)
-                if size != photo.size:
-                    photo = photo.resize(size, Image.Resampling.LANCZOS, reducing_gap=3)
-                image = _canvas(photo)
+                fitted = _fit(*photo.size, size)
+                if fitted != photo.size:
+                    photo = photo.resize(fitted, Image.Resampling.LANCZOS, reducing_gap=3)
+                image = _canvas(photo, size)
         else:
-            yield from _video(path, offset, count, speed, required_end, select)
+            yield from _video(path, offset, count, speed, required_end, select, size)
             return
         for i in range(count):
             yield image, i + 1 < count
@@ -167,11 +167,11 @@ def last_sample(path):
         return ceil(ms), _orient(last, stream)
 
 
-def sample(path, ms):
-    """Return the same oriented RGB image used for rendering, without overlays."""
+def sample(path, ms, *, size=(WIDTH, HEIGHT)):
+    """Sample an oriented RGB frame without overlays, at render size unless specified."""
     if type(ms) is not int or ms < 0:
         raise ValueError('采样点须为非负整数毫秒')
-    with closing(_source(path, ms)) as images:
+    with closing(_source(path, ms, size=size)) as images:
         return next(images)[0]
 
 
@@ -503,15 +503,147 @@ def _layers(plan, base, total, stack):
     return layers
 
 
+def _boxes(plan, field):
+    """Regions are specified on the oriented output, not on the phone sensor."""
+    rows = plan.get(field, [])
+    if not isinstance(rows, list):
+        raise ValueError(f'{field} 应为画面区域列表')
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 5:
+            raise ValueError(f'{field} 每项为 [镜号,左,上,右,下]')
+        n, x1, y1, x2, y2 = row
+        if type(n) is not int or not 1 <= n <= len(plan['shots']) or plan['shots'][n - 1][1] == '@bridge':
+            raise ValueError(f'{field} 遮挡框镜号无效：{n}')
+        if (any(type(v) not in (int, float) for v in row[1:]) or
+                not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1)):
+            raise ValueError(f'{field} 遮挡框请填画面左上和右下坐标，范围 0 到 1')
+        yield n, (int(x1 * WIDTH), int(y1 * HEIGHT), ceil(x2 * WIDTH), ceil(y2 * HEIGHT))
+
+
+def _privacy(plan):
+    """Shot-relative rectangles survive retiming and stay on caption-free handoffs."""
+    areas = {}
+    for n, (l, t, r, b) in _boxes(plan, 'masks'):
+        # Only the outside margin may blend with the source. Keep the requested
+        # rectangle fully concealed, including its corners and the frame boundary.
+        x, y = max(0, l - 32), max(0, t - 32)
+        box = x, y, min(WIDTH, r + 32), min(HEIGHT, b + 32)
+        alpha = Image.new('L', (box[2] - x, box[3] - y))
+        alpha.paste(255, (l - x - 12, t - y - 12, r - x + 12, b - y + 12))
+        alpha = alpha.filter(ImageFilter.GaussianBlur(8))
+        alpha.paste(255, (l - x, t - y, r - x, b - y))
+        areas.setdefault(n, []).append((box, alpha))
+    return areas
+
+
+def _defocus_screen(canvas, box):
+    """Suppress distracting content inside a dark bezel on a light wall, not private data."""
+    import numpy as np
+
+    x, y, _, floor = box
+    gray = np.asarray(canvas.crop(box).convert('L'))
+    h, w = gray.shape
+    # Look inward from the two strips of wall. A panning screen can enter
+    # from either side; the top and bottom must still be straight in perspective.
+    dark = gray < np.minimum(gray[0], gray[-1]) // 3
+    top = dark.argmax(axis=0)
+    bottom = h - 1 - dark[::-1].argmax(axis=0)
+    valid = (top > 0) & (top < h * 3 // 8)
+    valid[1:] &= np.abs(np.diff(top)) <= 2
+    runs = np.flatnonzero(np.diff(valid, prepend=False, append=False)).reshape(-1, 2)
+    for a, b in sorted(runs, key=lambda run: run[0] - run[1]):
+        width = int(b - a)
+        if width < max(16, h // 10):
+            break
+        if a and b < w and width < h // 3:
+            continue
+        u = np.arange(width)
+        hi, lo = top[a:b], bottom[a:b]
+        keep = (lo > h * 5 // 8) & (lo < h - 1)
+        if keep.sum() < width * .8:
+            continue
+        k, q = np.polyfit(u, hi, 1)
+        m, z = np.polyfit(u[keep], lo[keep], 1)
+        errors = np.abs(lo - m * u - z)
+        if (max(abs(k), abs(m)) > .6 or np.median(np.abs(hi - k * u - q)) > 1.8
+                or np.median(errors) > 2.9):
+            continue
+        # Refit without small foreground interruptions along the lower rim.
+        good = errors < 4
+        m, z = np.polyfit(u[good], lo[good], 1)
+        l = x + int(a) + (3 if a else 0)
+        r = x + int(b) - (3 if b < w else 0)
+        t0, t1 = y + round(q) + 4, y + round(k * width + q) + 4
+        b0, b1 = y + round(z) - 4, y + round(m * width + z) - 4
+        upper, lower = min(t0, t1), max(b0, b1)
+        if not y <= upper <= max(t0, t1) < min(b0, b1) <= lower < floor:
+            continue
+        alpha = Image.new('L', (r - l, lower - upper + 1))
+        ImageDraw.Draw(alpha).polygon([(0, t0 - upper), (alpha.width - 1, t1 - upper),
+                                      (alpha.width - 1, b1 - upper), (0, b0 - upper)], fill=255)
+        # Pool screen colours, never the surrounding wall or the room.
+        colour = canvas.resize((3, 2), Image.Resampling.BOX, box=(l, max(t0, t1), r, min(b0, b1)))
+        canvas.paste(colour.resize(alpha.size, Image.Resampling.BILINEAR), (l, upper),
+                     alpha.filter(ImageFilter.GaussianBlur(1.5)))
+        return True
+    return False
+
+
+def _photo_moves(plan, cuts):
+    rows = plan.get('photo_moves', [])
+    if not isinstance(rows, list):
+        raise ValueError('photo_moves 应为照片取景列表')
+    moves = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 4:
+            raise ValueError('photo_moves 每项为 [镜号,推或退,横向焦点,纵向焦点]')
+        n, direction, x, y = row
+        if type(n) is not int or not 1 <= n <= len(cuts):
+            raise ValueError(f'photo_moves 镜号无效：{n}')
+        path = cuts[n - 1].path
+        if not path or path.suffix.lower() not in STILLS:
+            raise ValueError(f'第 {n} 镜不是照片，不能指定 photo_moves')
+        if n in moves or direction not in ('推', '退'):
+            raise ValueError(f'第 {n} 镜只能指定一次照片轻推或拉退，方向写「推」或「退」')
+        if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in (x, y)):
+            raise ValueError('照片焦点应为成片画幅内 0 到 1 的比例')
+        moves[n] = direction, x, y
+    return moves
+
+
+def _reframe(image, move, tick, count):
+    """Subpixel crop from the same unlettered canvas on every tick, never the preceding frame."""
+    direction, x, y = move
+    t = tick / (count - 1)
+    if direction == '退':
+        t = 1 - t
+    # Ease to a crop retaining 92% of each dimension. The chosen point stays put.
+    fraction = .08 * t * t * (3 - 2 * t)
+    dx, dy = WIDTH * fraction, HEIGHT * fraction
+    box = x * dx, y * dy, WIDTH - (1 - x) * dx, HEIGHT - (1 - y) * dy
+    return image.resize(image.size, Image.Resampling.BICUBIC, box=box)
+
+
 def composites(plan, base, *, sample_points=None, motion=None, before_layers=None, on_reuse=None):
     """Use the same source clock and animated overlays for proof sheets and export."""
     cuts = shots(plan, base)
     reuse = motion.reuse if motion is not None else on_reuse
+    masks = _privacy(plan)
+    moves = _photo_moves(plan, cuts)
+    screens = {}
+    for n, box in _boxes(plan, 'screens'):
+        if n in screens:
+            raise ValueError(f'screens 第 {n} 镜只能指定一块屏幕')
+        screens[n] = box
     with ExitStack() as stack:
         layers = _layers(plan, base, cuts[-1].end, stack)
         points = sample_points(layers) if sample_points is not None else None
         for n, cut in enumerate(cuts, 1):
             first, stop = _window(cut.start, cut.end, cuts[-1].end, f'镜头 {n}')
+            areas = masks.get(n)
+            move = moves.get(n)
+            screen = screens.get(n)
+            treated = 0
             required_end = cut.offset + (cut.end - cut.start) * cut.speed
             select = None if points is None else lambda j: first + j in points
             video = cut.path is not None and cut.path.suffix.lower() not in STILLS
@@ -534,6 +666,20 @@ def composites(plan, base, *, sample_points=None, motion=None, before_layers=Non
                             reuse(n, i + 1)
                     if points is not None and i not in points:
                         continue
+                    if shared and (areas or screen):
+                        canvas = canvas.copy()
+                        shared = False
+                    if screen:
+                        treated += _defocus_screen(canvas, screen)
+                    if areas:
+                        for box, alpha in areas:
+                            small = canvas.resize((max(1, alpha.width // 24), max(1, alpha.height // 24)),
+                                                  Image.Resampling.BOX, box=box)
+                            canvas.paste(small.resize(alpha.size, Image.Resampling.BILINEAR), box, alpha)
+                    # Reframe after privacy so masks move with the subject, before fixed text.
+                    if move and stop - first > 1:
+                        canvas = _reframe(canvas, move, i - first, stop - first)
+                        shared = False
                     if before_layers is not None:
                         before_layers(n, i, canvas)
                     if motion is not None:
@@ -546,6 +692,11 @@ def composites(plan, base, *, sample_points=None, motion=None, before_layers=Non
                             image, xy = layer(i - start)
                             canvas.paste(image, xy, image)
                     yield i, canvas
+            if screen and points is None:
+                if not treated:
+                    raise ValueError(f'第 {n} 镜未找到清晰的深色屏框，检查范围或改用干净取段')
+                print(f'第 {n} 镜｜屏内柔化 {treated}/{stop - first} 帧。逐帧确认只动了屏内，'
+                      '检查出入画和漏处理；它不能用来遮挡隐私。')
 
 
 def frames(plan, base, *, motion=None):

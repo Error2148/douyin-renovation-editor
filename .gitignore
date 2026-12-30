@@ -5,6 +5,7 @@
 !/SKILL.md
 !/studio.cmd
 !/install.cmd
+!/一键安装.cmd
 !/启用千问.cmd
 !/启用曼波.cmd
 !/启用纯曼波.cmd
@@ -31,6 +32,8 @@
 !/assets/audio/beat.wav
 !/assets/audio/ding.wav
 !/assets/audio/guitar.wav
+!/assets/audio/morning.wav
+!/assets/audio/neighbour.wav
 !/assets/audio/pop.wav
 !/assets/audio/reveal.wav
 !/assets/audio/stop.wav

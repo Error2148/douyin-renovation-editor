@@ -2,6 +2,7 @@
 
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import av
 import numpy as np
@@ -9,7 +10,9 @@ import numpy as np
 from media import RATE, resolve, shots
 from retime import sound_window
 from story import reveal_ms
-from voice import Take
+
+if TYPE_CHECKING:
+    from voice import Take
 
 
 _MS = RATE // 1000
@@ -319,7 +322,7 @@ def _limit(track):
         current = target
 
 
-def mixdown(plan: dict, base: Path, voices: dict[int, Take]) -> np.ndarray:
+def mixdown(plan: dict, base: Path, voices: dict[int, 'Take']) -> np.ndarray:
     """Each take has a single gain envelope across all of its screens."""
     items = plan.get('sounds', [])
     if not isinstance(items, list):

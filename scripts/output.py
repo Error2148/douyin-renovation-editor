@@ -14,7 +14,7 @@ from listen import Transcriber
 from media import FPS, HEIGHT, RATE, WIDTH
 from motion import Motion
 from picture import composites, frames
-from prepare import clock
+from prepare import anchor_frames, clock
 from retime import action_points
 from scan import Sheet
 from story import reveal_ms
@@ -39,7 +39,9 @@ def encode(path, plan, base, track):
         video.codec_context.max_b_frames = 0
         audio = out.add_stream('aac', rate=RATE)
         audio.layout = 'stereo'
-        audio.bit_rate = 192000
+        # At 192 kbps the native AAC encoder overshot full scale on a voiced
+        # transient over stereo music, even with a 0.89 peak in the master.
+        audio.bit_rate = 320000
         audio_tb = Fraction(1, RATE)
         pos = 0
         count = round(plan['shots'][-1][0] * FPS / 1000)
@@ -72,11 +74,14 @@ def _marks(plan, n):
         points.add(round((spec['start_ms'] + spec['duration_ms'] / 2) * FPS / 1000))
     start = 0
     story = plan.get('story')
+    screens = {row[0] for row in plan.get('screens', [])}
     for index, (end, *_) in enumerate(plan['shots'], 1):
         stop = round(end * FPS / 1000)
         if start:
             points.update((start - 1, start))
-        if story and (index in (story['problem_shot'], story['visit_shot']) or index >= story['reveal_shot']):
+        if index in screens:
+            points.update(range(start, stop))
+        elif story and (index in (story['problem_shot'], story['visit_shot']) or index >= story['reveal_shot']):
             # See the subject arrive, act, and leave. Sample the walk even when it is a single long take.
             step = max(1, min(FPS // 2, (stop - start) // 3))
             points.update(range(start + step, stop, step))
@@ -104,6 +109,11 @@ def preview(plan, base, folder, *, voices=None):
         spoken = Sheet(folder / '字音')
     story = plan.get('story')
     route = None
+    span = anchor_frames(plan)
+    if span:
+        # Six evenly spaced, uncaptioned views including the first and final visible frames.
+        anchor = Sheet(folder / '只看答句')
+        focus = {span[round(i * (len(span) - 1) / 5)] for i in range(6)}
     if story:
         problem = Sheet(folder / '只看旧况')
         visit = Sheet(folder / '只看接手')
@@ -160,10 +170,13 @@ def preview(plan, base, folder, *, voices=None):
         show_visit = story and visit_start <= shot < visit_stop
         show_result = story and shot >= reveal
         show_route = route is not None and i in route_frames
-        if not (show_problem or show_visit or show_result or show_route or i in edges or i in words
+        show_anchor = span and i in focus
+        if not (show_problem or show_visit or show_result or show_route or show_anchor or i in edges or i in words
                 or (story and i in setup_tiles)):
             return
         tile = Sheet.tile(image)
+        if show_anchor:
+            anchor.add(tile, f'镜{shot}  帧{i}')
         if show_route:
             route.add(tile, f'镜{shot}  帧{i}')
         if story and i in setup_tiles:
@@ -199,6 +212,9 @@ def preview(plan, base, folder, *, voices=None):
     def sample_points(layers):
         # Work from validated, rounded spans, including the hold of accumulated lines.
         points = _marks(plan, n)
+        if span:
+            anchor.folder.mkdir()
+            points.update(focus)
         if story:
             problem.folder.mkdir()
             visit.folder.mkdir()
@@ -228,13 +244,17 @@ def preview(plan, base, folder, *, voices=None):
 
     sheet = Sheet(folder)
     with closing(composites(plan, base, sample_points=sample_points, on_reuse=reuse,
-                            before_layers=bare if story or edges or words else None)) as images:
+                            before_layers=bare if story or edges or words or span else None)) as images:
         for index, image in images:
             sheet.add(image, f'{index}  {clock(round(index * 1000 / FPS))[3:].replace(",", ".")}')
     sheet.flush()
     if repeats:
         detail = '，'.join(f'镜{shot} 多用{count}帧（首帧{index}）' for shot, (index, count) in repeats.items())
         print(f'实拍源帧复用｜{detail}。对照倍速和慢放延长，区分原片帧率转换与连续慢放。')
+    if span:
+        anchor.flush()
+        print('只看答句/001.jpg｜先盖住解说看这排原画。第一眼能指出两样东西的关系或看完动作吗？'
+              '再看封面，观众等的正是这一下吗？不符就换题，不靠另一户补证。')
     if story:
         problem.flush()
         visit.flush()
@@ -311,12 +331,19 @@ class _RevealAudio:
                 'max_silent_ms': quiet_ms, 'active_ratio': round(self.active / self.total, 3)}
 
 
-def inspect(path, plan):
+def inspect(path, plan, screening):
+    with Transcriber.recording(path.parent / '回听.wav') as readback:
+        return _inspect(path, plan, readback, screening)
+
+
+def _inspect(path, plan, readback, screening):
     ms = plan['shots'][-1][0]
     expected = round(ms * FPS / 1000)
     review = Sheet(path.parent)
-    readback = Transcriber()
     points = _marks(plan, expected)
+    if screening:
+        comparison = Sheet(path.parent / '话画对照')
+        comparison.folder.mkdir()
     motion = Motion(plan, decoded=True)
     start = reveal_ms(plan)
     reveal = _RevealAudio(start, ms) if start is not None else None
@@ -335,8 +362,12 @@ def inspect(path, plan):
                     raise ValueError(f'成片画面超出剪辑单的 {expected} 帧')
                 if abs(frame.time - count / FPS) > .001:
                     raise ValueError(f'成片第 {count + 1} 帧时间戳异常')
-                if count in points:
-                    review.add(frame.to_image(width=162, height=288), clock(round(count * 1000 / FPS))[3:].replace(',', '.'))
+                if count in points or count in screening:
+                    tile = frame.to_image(width=162, height=288)
+                    if count in points:
+                        review.add(tile, clock(round(count * 1000 / FPS))[3:].replace(',', '.'))
+                    if count in screening:
+                        comparison.add(tile, screening[count])
                 # Borrow Y with its codec stride; no full-frame RGB conversion.
                 y = frame.planes[0]
                 canvas = Image.frombuffer('L', (WIDTH, HEIGHT), y, 'raw', 'L', y.line_size, 1)
@@ -360,6 +391,8 @@ def inspect(path, plan):
         if peak >= 1:
             warnings.append('AAC 解码峰值达到满幅，请复听尖峰处')
     review.flush()
+    if screening:
+        comparison.flush()
     picture = motion.finish()
     warnings.extend(picture['warnings'])
     reveal_audio = reveal.finish(warnings) if reveal is not None else None

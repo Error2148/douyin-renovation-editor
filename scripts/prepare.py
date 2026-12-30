@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from media import FPS
 from story import validate_story
 
 
@@ -30,6 +31,32 @@ def milliseconds(value):
 
 def label(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def anchor_frames(plan):
+    """The visible, half-open frame range of one complete, single-shot explanation."""
+    if 'anchor' not in plan:
+        return ()
+    if 'story' in plan:
+        raise ValueError('住户揭晓用 story.answers 对照需求和成品，不用 anchor')
+    anchor = plan['anchor']
+    if not isinstance(anchor, list) or len(anchor) != 3 or any(type(i) is not int for i in anchor):
+        raise ValueError('anchor 需要三个整数 [答句首屏, 答句末屏, 证明它的镜头号]')
+    first, last, shot = anchor
+    cuts, cues = plan['shots'], plan['cues']
+    if not 1 <= first <= last <= len(cues) or not 1 <= shot <= len(cuts):
+        raise ValueError('anchor 的首末屏或镜头序号越界，从 1 开始')
+    start = cuts[shot - 2][0] if shot > 1 else 0
+    end = cuts[shot - 1][0]
+    a, b = cues[first - 1][0], cues[last - 1][1]
+    left, right = round(a * FPS / 1000), round(b * FPS / 1000)
+    if left == right:
+        raise ValueError('anchor 答句不足一个输出帧')
+    if left < round(start * FPS / 1000) or right > round(end * FPS / 1000):
+        text = ''.join(row[3] for row in cues[first - 1:last])
+        raise ValueError(f'anchor「{text}」{a}–{b} ms 没有完整落在镜{shot}（{start}–{end} ms）。'
+                         '用同一实景说完，缩短话或换能拍清的事，不要拆掉半句来过关。')
+    return range(left, right)
 
 
 def prepare(plan):
@@ -59,6 +86,7 @@ def prepare(plan):
         blocks.append(f"{i}\n{clock(start)} --> {clock(end)}\n{caption}\n\n")
         previous = end
     validate_story(plan)
+    anchor_frames(plan)
     return cuts, ''.join(blocks)
 
 

@@ -33,7 +33,7 @@ def validate_story(plan):
     if not isinstance(story, dict) or story.keys() - fields:
         raise ValueError('story 应为对象，只支持：' + '、'.join(sorted(fields)))
     if not isinstance(story.get('basis'), str) or not story['basis'].strip():
-        raise ValueError('请在 story.basis 写明这户的资料来源、住户为什么作此选择和怎么找来的；未知不编')
+        raise ValueError('请在 story.basis 写明住户原话、同户依据和实际拍到的行动；不补动机或工法')
     if not isinstance(plan.get('music'), dict):
         raise ValueError('住户揭晓需要分段 music：讲述的 bed 和成品的 reveal')
     reveal = _index(story.get('reveal_shot'), 3, len(shots), 'reveal_shot')

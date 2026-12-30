@@ -6,6 +6,7 @@ from fractions import Fraction
 from hashlib import file_digest, sha256
 from itertools import pairwise
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
 
 import av
@@ -14,11 +15,16 @@ import numpy as np
 from alignment import boundaries, speech_tokens
 from media import RATE, ROOT, resolve
 from pauses import tighten
+from sound import _balance
 
 
 _MODEL = ROOT / 'voice'
 _MS = RATE // 1000
 _MAX_TEMPO = 1.12
+_DEFAULT_ENGINE = 'mambo-pure'
+_BATCH_NAMES = {'qwen3': '千问', 'mambo-pure': '纯曼波', 'mambo': '曼波'}
+_MELO_SPEED = 0.94
+_MELO_QUOTES = str.maketrans('', '', '“”‘’「」『』"')
 # Conversational Mandarin, including normal pauses. Native cadence varies per text.
 _CHARS_PER_SECOND = 4.75
 
@@ -64,8 +70,7 @@ def _engine(rules):
         )
         config = sherpa.OfflineTtsConfig(
             model=sherpa.OfflineTtsModelConfig(vits=vits, provider='cpu', num_threads=2),
-            # Melo marks even commas as sentence breaks. Run the whole take in
-            # one pass and leave silence untouched until we can measure it.
+            # Leave commas and line wraps inside the same spoken sentence.
             rule_fsts=','.join(rules), max_num_sentences=-1, silence_scale=1.0,
         )
         if not config.validate():
@@ -100,7 +105,8 @@ def _synthesize(engine, text, speed):
         raise ValueError('本句未合成出声音，请把生僻词或单位改写为汉字读法，或提供录音')
     frame = av.AudioFrame.from_ndarray(samples[None, :], format='flt', layout='mono')
     frame.sample_rate = audio.sample_rate
-    return _mono((frame,))
+    # Bring consonants forward on the bundled female voice, not on source recordings.
+    return _filter(_mono((frame,)), 'equalizer', 'f=1700:t=q:w=0.72:g=3.6')
 
 
 def _trim(samples):
@@ -121,13 +127,11 @@ def _trim(samples):
     return samples
 
 
-def _tempo(samples, tempo):
-    if tempo == 1:
-        return samples
+def _filter(samples, effect, options):
     graph = av.filter.Graph()
     graph.link_nodes(
         graph.add_abuffer(sample_rate=RATE, format='flt', layout='mono'),
-        graph.add('atempo', str(tempo)), graph.add('abuffersink'),
+        graph.add(effect, options), graph.add('abuffersink'),
     ).configure()
     frame = av.AudioFrame.from_ndarray(samples[None, :], format='flt', layout='mono')
     frame.sample_rate = RATE
@@ -142,8 +146,12 @@ def _tempo(samples, tempo):
         except av.error.EOFError:
             break
     if not parts:
-        raise ValueError('人声过短，无法保调变速')
+        raise ValueError(f'人声过短，无法完成声音处理：{effect}')
     return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+
+def _tempo(samples, tempo):
+    return samples if tempo == 1 else _filter(samples, 'atempo', str(tempo))
 
 
 def _fit(samples, available):
@@ -261,31 +269,95 @@ def _retime(cues, first, take, lines):
         cues[index][:2] = [start + left, start + right]
 
 
+class _Melo:
+    """Share the audition cache and the exact performance across timing and export."""
+
+    def __init__(self, cache, speed):
+        self.rules, self.stamp = _model_files()
+        self.cache, self.speed = cache, speed
+        self.engine = None
+
+    def read(self, lines):
+        # Quotation marks have no phones in Melo. Keep them on screen, but let
+        # a final question mark before a closing quote mark a spoken boundary.
+        text = _text(lines).translate(_MELO_QUOTES)
+        key = sha256(repr(('melo-sentences-v3', self.stamp, float(self.speed), text)).encode()).hexdigest()
+        entry = self.cache / f'voice-v1-{RATE}-{key}.npy'
+        if entry.is_file():
+            return np.load(entry, allow_pickle=False)
+        if self.engine is None:
+            self.engine = _engine(self.rules)
+        # One long request can run a question straight into its answer. Keep
+        # sentence ends, not screen breaks, and match levels before the mix.
+        parts = []
+        for sentence in re.split(r'(?<=[。！？!?])\s*(?=\w)', text):
+            # Give Melo a silent lead-in rather than starting on the first consonant.
+            samples = _trim(_synthesize(self.engine, '。' + sentence, self.speed))
+            _balance(samples[None, :], '中文女声', 0.10, 0.90)
+            parts.append(samples)
+        samples = parts[0] if len(parts) == 1 else np.concatenate(parts)
+        _save(entry, samples)
+        return samples
+
+
+def _settings(options, story):
+    """Use the same voice and pacing for pre-edit timing and the finished film."""
+    if not isinstance(options, dict) or options.keys() - {'engine', 'speaker', 'speed', 'readings', 'files', 'track'}:
+        raise ValueError('narration 应为对象，只支持 engine、speaker、speed、readings、files 和 track')
+    backend = options.get('engine', _DEFAULT_ENGINE)
+    if backend not in ('qwen3', 'mambo-pure', 'mambo', 'melo'):
+        raise ValueError('narration.engine 只支持 qwen3、mambo-pure、mambo 或 melo')
+    speaker = options.get('speaker', 'Vivian' if backend == 'qwen3' else None)
+    if 'speaker' in options and (backend != 'qwen3' or speaker not in ('Vivian', 'Ryan')):
+        raise ValueError('narration.speaker 仅适用于 qwen3，须为 Vivian 或 Ryan')
+    if backend == 'mambo-pure':
+        default_speed = 1.08
+    elif backend == 'melo':
+        default_speed = _MELO_SPEED
+    else:
+        default_speed = 1.05 if story else 1.14
+    speed = options.get('speed', default_speed)
+    if type(speed) not in (int, float) or not 0.8 <= speed <= 1.25:
+        raise ValueError('narration.speed 应为 0.8 至 1.25 的数字，只控制合成语速')
+    return backend, speaker, speed
+
+
+def time_script(path, speed, *, voice, story):
+    """Measure an uninterrupted script before any footage or shot timings are chosen."""
+    options = {'engine': 'qwen3', 'speaker': 'Ryan'} if voice == 'ryan' else {'engine': voice or _DEFAULT_ENGINE}
+    if speed is not None:
+        options['speed'] = speed
+    backend, speaker, speed = _settings(options, story)
+    options['speed'] = speed
+    lines = [s.strip() for s in path.read_text(encoding='utf-8-sig').splitlines() if s.strip()]
+    if not lines or not all(any(c.isalnum() for c in line) for line in lines):
+        raise ValueError('口播文件须有可读文字，每行一屏，标点跟随前文')
+    cache = path.parent / '.配音缓存'
+    cache.mkdir(exist_ok=True)
+    label = speaker or _BATCH_NAMES.get(backend, 'Melo')
+    print(f'本条配音｜{label} · {"住户揭晓" if story else "实拍"} · 语速 {speed:g}', flush=True)
+    if backend == 'melo':
+        take = Take(len(lines), _Melo(cache, speed).read(lines), [])
+    else:
+        runs = [(1, len(lines), lines)]
+        raw = _batch_takes(runs, {}, cache, backend, speaker, story)
+        take = _paced_take(len(lines), raw[1], lines, speed, story, label)
+    take.tokens = speech_tokens(take.samples)
+    print('干声听写（同音字以实听为准）｜' + ''.join(token for _, token in take.tokens))
+    cues = [[0, 0, '配音', line] for line in lines]
+    _retime(cues, 1, take, lines)
+    return {'narration': options, 'cues': cues}, take
+
+
 def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
     """Resolve the working plan's captions and keep one waveform per take."""
     if 'mix' in plan:
         return {}
     cues = plan['cues']
     options = plan.get('narration', {})
-    if not isinstance(options, dict) or options.keys() - {'engine', 'speaker', 'speed', 'readings', 'files', 'track'}:
-        raise ValueError('narration 应为对象，只支持 engine、speaker、speed、readings、files 和 track')
-    backend = options.get('engine', 'mambo-pure')
-    if backend not in ('qwen3', 'mambo-pure', 'mambo', 'melo'):
-        raise ValueError('narration.engine 只支持 qwen3、mambo-pure、mambo 或 melo')
-    speaker = options.get('speaker', 'Vivian' if backend == 'qwen3' else None)
-    if 'speaker' in options and (backend != 'qwen3' or speaker not in ('Vivian', 'Ryan')):
-        raise ValueError('narration.speaker 仅适用于 qwen3，须为 Vivian 或 Ryan')
     story = 'story' in plan
-    batch_name = {'qwen3': '千问', 'mambo-pure': '纯曼波', 'mambo': '曼波'}.get(backend)
-    if 'speed' in options:
-        speed = options['speed']
-    elif backend == 'mambo-pure':
-        speed = 1.08
-    else:
-        # Preserve the original timing of projects using legacy engines.
-        speed = 1.14 if batch_name and not story else 1.05
-    if type(speed) not in (int, float) or not 0.8 <= speed <= 1.25:
-        raise ValueError('narration.speed 应为 0.8 至 1.25 的数字，只控制合成语速')
+    backend, speaker, speed = _settings(options, story)
+    batch_name = _BATCH_NAMES.get(backend)
     files = options.get('files', {})
     numbers = {str(i) for i, cue in enumerate(cues, 1) if cue[2] == '配音'}
     if not isinstance(files, dict) or files.keys() - numbers:
@@ -312,7 +384,7 @@ def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
     follow = bool(batch) and not files and len(numbers) == len(cues)
     result = {}
     overflow = []
-    engine = stamp = None
+    melo = None
     for first, last, lines in runs:
         start = cues[first - 1][0]
         stop = cues[last][0] if last < len(cues) else plan['shots'][-1][0]
@@ -321,36 +393,29 @@ def narrate(plan, base, cache: Path, *, measure=False) -> dict[int, Take]:
         recorded_line = str(first) in files
         try:
             if first in batch:
-                take = _paced_take(last, batch[first], lines, speed, story, batch_name)
+                take = _paced_take(last, batch[first], lines, speed, story, speaker or batch_name)
             else:
                 if recorded_line or 'track' in options:
                     source = resolve(base, files[str(first)] if recorded_line else options['track'])
                     with source.open('rb') as stream:
                         key = file_digest(stream, 'sha256').hexdigest()
-                else:
-                    source = None
-                    if stamp is None:
-                        rules, stamp = _model_files()
-                    text = _text(lines)
-                    key = sha256(repr(('continuous', stamp, float(speed), text)).encode()).hexdigest()
-
-                entry = cache / f'voice-v1-{RATE}-{key}.npy'
-                if entry.is_file():
-                    samples = np.load(entry, allow_pickle=False)
-                else:
-                    if source is not None:
-                        samples = _recording(source)
+                    entry = cache / f'voice-v1-{RATE}-{key}.npy'
+                    if entry.is_file():
+                        samples = np.load(entry, allow_pickle=False)
                     else:
-                        if engine is None:
-                            engine = _engine(rules)
-                        samples = _synthesize(engine, text, speed)
-                    samples = _trim(samples)
-                    _save(entry, samples)
+                        samples = _trim(_recording(source))
+                        _save(entry, samples)
+                else:
+                    if melo is None:
+                        melo = _Melo(cache, speed)
+                    samples = melo.read(lines)
 
                 if recorded_line:
                     take = Take(last, _fit(samples, slot * _MS), [])
-                else:
+                elif 'track' in options:
                     take = Take(last, *tighten(samples))
+                else:
+                    take = Take(last, samples, [])
 
             if measure:
                 # Show what was heard before alignment, even if this take won't fit.

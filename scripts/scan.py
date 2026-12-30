@@ -82,10 +82,15 @@ def scan(source: Path, stage: Path, at=None, step=None):
         paths = [source]
     if not paths:
         raise ValueError(f'请将实拍原片放入 {root}，再把这个文件夹交给 AI 或拖到 studio.cmd')
+    return scan_files(paths, stage, root, at, step)
+
+
+def scan_files(paths, stage, root=None, at=None, step=None):
+    """One consistent numbering and sheet series, including mixed drag-and-drop sources."""
     sheet = Sheet(stage)
     items = []
     for index, path in enumerate(paths, 1):
-        name = str(path.relative_to(root))
+        name = str(path.relative_to(root) if root is not None else path)
         try:
             info = describe(path)
             last = tail = None
@@ -103,3 +108,4 @@ def scan(source: Path, stage: Path, at=None, step=None):
     (stage / '素材索引.json').write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding='utf-8')
     audible = sum(item['audio'] for item in items)
     print(f'{len(items)} 份素材，其中 {audible} 份带音轨；{sheet.page - 1} 张选片图。每格下方是素材编号和源时间。')
+    return items

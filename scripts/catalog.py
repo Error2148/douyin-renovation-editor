@@ -99,9 +99,29 @@ def _terms(query, labels):
     return terms
 
 
-def find(folder, query):
+def _index():
     works = json.loads((ROOT / 'assets' / 'works.json').read_text(encoding='utf-8-sig'))
-    exports = {m.group(): number for number, tags in works.items() if (m := _EXPORT.match(tags))}
+    return works, {m.group(): number for number, tags in works.items() if (m := _EXPORT.match(tags))}
+
+
+def archive_key(path):
+    """Identify this export without saving its title or path in the edit history."""
+    from hashlib import file_digest
+
+    works, exports = _index()
+    number = video_id(path)
+    if not number and (match := _EXPORT.match(path.stem)):
+        number = exports.get(match.group())
+    if number in works and (prefix := _EXPORT.match(works[number])):
+        return '#' + prefix[1]
+    if number:
+        return number
+    with path.open('rb') as source:
+        return file_digest(source, 'sha256').hexdigest()
+
+
+def find(folder, query):
+    works, exports = _index()
     labels = {number: works[number][len(prefix):].strip() for prefix, number in exports.items()}
     wanted = work_id(query)
     short = re.fullmatch(r'(?:片号\s*|#)?(\d{1,3})', query.strip())

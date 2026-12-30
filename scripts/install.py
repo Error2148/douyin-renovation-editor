@@ -110,9 +110,9 @@ def install(agent):
             pending.replace(entry)
         undo.pop_all()
     count = sum(1 for _ in media_files(workspace / '账号旧作', VIDEO))
-    print(f'安装完成｜星钻修缮小情\n技能入口：{entry}\n工作区：{workspace}\n本机旧作：{count} 条')
+    print(f'基础安装完成｜星钻修缮小情\n技能入口：{entry}\n工作区：{workspace}\n本机旧作：{count} 条')
     print('请在当前 Agent 确认已发现 douyin-renovation-editor。未刷新时新开会话或重启客户端。')
-    print('发来素材后，直接说：“按小情以前的风格，帮我剪一条。”')
+    print(f'基础安装不含新片配音准备。默认纯曼波由一键安装自动准备，也可运行「{root / "启用纯曼波.cmd"}」。')
 
 
 if __name__ == '__main__':
